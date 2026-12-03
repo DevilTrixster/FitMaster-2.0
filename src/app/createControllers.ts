@@ -34,6 +34,7 @@ export function createControllers(useCases: UseCases) {
             useCases.createUserWorkout,
             useCases.ensureDefaultUserWorkouts,
             useCases.getUserWorkout,
+            useCases.getWorkoutAnalytics,
             useCases.updateUserWorkoutStatus,
             useCases.rescheduleUserWorkout,
             useCases.getUserWorkoutExercise,

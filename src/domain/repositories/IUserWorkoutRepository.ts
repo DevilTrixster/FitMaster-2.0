@@ -1,5 +1,6 @@
 import { UserWorkoutStatus } from '../../shared/enum.js';
 import { UserWorkout } from '../entities/workouts/UserWorkout.js';
+import { WorkoutAnalyticsRecord } from '../types/workouts/WorkoutAnalyticsRecord.js';
 
 export interface IUserWorkoutRepository {
     findById(id: number): Promise<UserWorkout | null>;
@@ -9,6 +10,7 @@ export interface IUserWorkoutRepository {
     findLatestByPatternIds(userId: number, patternIds: string[]): Promise<UserWorkout[]>;
     findLatestCompletedByPatternFamily(userId: number, patternId: string): Promise<UserWorkout | null>;
     findCompletedByUserIdAndDateRange(userId: number, from: Date, to: Date): Promise<UserWorkout[]>;
+    findAnalyticsRecords(userId: number, from: Date, to: Date): Promise<WorkoutAnalyticsRecord[]>;
     findLatestByUserId(userId: number): Promise<UserWorkout | null>;
     create(userWorkout: UserWorkout): Promise<UserWorkout>;
     updateStatus(

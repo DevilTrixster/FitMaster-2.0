@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
@@ -66,11 +66,11 @@
                                 class="stat-number"
                                 id="totalWorkouts"
                             >
-                                0
+                                —
                             </span>
 
                             <span class="stat-label">
-                                Тренировки
+                                Тренировок за год
                             </span>
                         </div>
 
@@ -80,7 +80,7 @@
                                 class="stat-number"
                                 id="currentStreak"
                             >
-                                0
+                                —
                             </span>
 
                             <span class="stat-label">
@@ -94,150 +94,44 @@
 
 
                 <section class="dashboard-panel recovery-panel">
-
                     <div class="dashboard-panel-heading">
-                        <div>
-                            <span class="dashboard-panel-eyebrow">
-                                Анализ состояния
-                            </span>
-
-                            <h2 class="dashboard-panel-title">
-                                Восстановление
-                            </h2>
-                        </div>
-
-                        <span class="dashboard-panel-icon">
-                            🧬
-                        </span>
+                        <h2 class="dashboard-panel-title">Восстановление</h2>
+                        <a class="recovery-analytics-link" href="/user/analytics/analytics.html">Аналитика →</a>
                     </div>
-
 
                     <div class="recovery-score-block">
-
-                        <span class="metric-label">
-                            Готовность к тренировке
-                        </span>
-
+                        <span class="metric-label">Самочувствие</span>
                         <div class="recovery-score-wrapper">
-
-                            <div
-                                class="recovery-score"
-                                id="recoveryScore"
-                            >
-                                —
+                            <div class="recovery-score">
+                                <span id="recoveryScore">—</span>
                             </div>
-
                         </div>
-
-                        <span class="recovery-score-description">
-                            Оценка состояния организма
-                        </span>
-
+                        <span class="recovery-score-description" id="recoveryScoreDate">Нет самооценок</span>
                     </div>
-
 
                     <div class="recovery-metrics">
-
                         <div class="recovery-metric">
-
                             <div class="metric-header">
-
-                                <span class="metric-label">
-                                    Утомление
-                                </span>
-
-                                <span
-                                    class="metric-value"
-                                    id="fatigueValue"
-                                >
-                                    —
-                                </span>
-
+                                <span class="metric-label">Усталость</span>
+                                <span class="metric-value" id="fatigueValue">—</span>
                             </div>
-
-                            <div class="progress-bar">
-                                <div
-                                    class="progress-bar-fill fatigue-fill"
-                                    id="fatigueBar"
-                                ></div>
-                            </div>
-
+                            <progress id="fatigueBar" max="5" value="0" aria-label="Усталость по пятибалльной шкале" hidden></progress>
+                            <small class="recovery-score-description" id="fatigueDate">Нет самооценок</small>
                         </div>
-
-
-                        <div class="recovery-metric">
-
-                            <div class="metric-header">
-
-                                <span class="metric-label">
-                                    Риск травмы
-                                </span>
-
-                                <span
-                                    class="metric-value"
-                                    id="injuryValue"
-                                >
-                                    —
-                                </span>
-
-                            </div>
-
-                            <div class="progress-bar">
-                                <div
-                                    class="progress-bar-fill injury-fill"
-                                    id="injuryBar"
-                                ></div>
-                            </div>
-
+                        <div class="metric-header">
+                            <span class="metric-label">Тренировок за 7 дней</span>
+                            <span class="metric-value" id="recentWorkouts">—</span>
                         </div>
-
-
-                        <div class="recovery-metric">
-
-                            <div class="metric-header">
-
-                                <span class="metric-label">
-                                    Тренд производительности
-                                </span>
-
-                                <span
-                                    class="metric-value"
-                                    id="performanceTrend"
-                                >
-                                    —
-                                </span>
-
-                            </div>
-
-                        </div>
-
                     </div>
-
 
                     <div class="muscle-recovery">
-
                         <div class="muscle-recovery-heading">
-
-                            <h3>
-                                Восстановление мышц
-                            </h3>
-
-                            <span>
-                                💪
-                            </span>
-
+                            <h3>Последняя нагрузка на мышцы</h3>
                         </div>
-
                         <div id="muscleRecoveryList">
-
-                            <div class="muscle-placeholder">
-                                <span>Данные появятся после тренировок</span>
-                            </div>
-
+                            <div class="muscle-placeholder">Нагрузка появится после записи подходов.</div>
                         </div>
-
                     </div>
-
                 </section>
 
             </aside>

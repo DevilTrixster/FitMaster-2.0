@@ -23,6 +23,7 @@ import { GetUserWorkoutExerciseUseCase } from '../application/workouts/usecases/
 import { GetUserWorkoutResultUseCase } from '../application/workouts/usecases/GetUserWorkoutResultUseCase.js';
 import { GetUserWorkoutUseCase } from '../application/workouts/usecases/GetUserWorkoutUseCase.js';
 import { GetWorkoutPatternsUseCase } from '../application/workouts/usecases/GetWorkoutPatternsUseCase.js';
+import { GetWorkoutAnalyticsUseCase } from '../application/workouts/usecases/GetWorkoutAnalyticsUseCase.js';
 import { RescheduleUserWorkoutUseCase } from '../application/workouts/usecases/RescheduleUserWorkoutUseCase.js';
 import { UpdateUserWorkoutExerciseUseCase } from '../application/workouts/usecases/UpdateUserWorkoutExerciseUseCase.js';
 import { UpdateUserWorkoutResultUseCase } from '../application/workouts/usecases/UpdateUserWorkoutResultUseCase.js';
@@ -66,6 +67,7 @@ export function createUseCases(
         createUserWorkout,
         ensureDefaultUserWorkouts,
         getUserWorkout: new GetUserWorkoutUseCase(database),
+        getWorkoutAnalytics: new GetWorkoutAnalyticsUseCase(database),
         adaptationJobTracker,
         updateUserWorkoutStatus: new UpdateUserWorkoutStatusUseCase(
             database,

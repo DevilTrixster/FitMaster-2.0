@@ -18,6 +18,7 @@ export function createWorkoutRoutes(
     router.get('/adaptation/status', asyncHandler(controller.getAdaptationStatus.bind(controller)));
     router.get('/results', asyncHandler(controller.getResults.bind(controller)));
     router.get('/history', asyncHandler(controller.getHistoryByDateRange.bind(controller)));
+    router.get('/analytics', asyncHandler(controller.getAnalytics.bind(controller)));
     router.get('/', asyncHandler(controller.getByDateRange.bind(controller)));
     router.post('/', asyncHandler(controller.create.bind(controller)));
 

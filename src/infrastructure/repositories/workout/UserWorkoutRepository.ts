@@ -2,6 +2,7 @@ import { QueryResultRow } from 'pg';
 
 import { UserWorkout } from '../../../domain/entities/workouts/UserWorkout.js';
 import { IUserWorkoutRepository } from '../../../domain/repositories/IUserWorkoutRepository.js';
+import { WorkoutAnalyticsRecord } from '../../../domain/types/workouts/WorkoutAnalyticsRecord.js';
 import { UserWorkoutStatus } from '../../../shared/enum.js';
 import { IDatabaseExecutor } from '../../database/IDatabaseExecutor.js';
 
@@ -10,6 +11,7 @@ import {
     userWorkoutCreate,
     userWorkoutFindByIdAndUserId,
     userWorkoutFindByUserIdAndDateRange,
+    userWorkoutFindAnalyticsRecords,
     userWorkoutFindCompletedByUserIdAndDateRange,
     userWorkoutFindLatestByPatterns,
     userWorkoutFindLatestByUserId,
@@ -85,6 +87,14 @@ export class UserWorkoutRepository implements IUserWorkoutRepository {
     async findUpcomingByUserId(userId: number): Promise<UserWorkout[]> {
         const result = await this.executor.query<UserWorkoutRow>(userWorkoutFindUpcoming, [userId]);
         return result.rows.map((row) => this.mapToEntity(row));
+    }
+
+    async findAnalyticsRecords(userId: number, from: Date, to: Date): Promise<WorkoutAnalyticsRecord[]> {
+        const result = await this.executor.query<WorkoutAnalyticsRecord>(
+            userWorkoutFindAnalyticsRecords,
+            [userId, from, to]
+        );
+        return result.rows;
     }
 
     async findLatestByPatternIds(userId: number, patternIds: string[]): Promise<UserWorkout[]> {

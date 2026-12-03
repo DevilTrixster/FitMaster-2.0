@@ -1,6 +1,14 @@
 import { Navbar } from '/components/navbar/Navbar.js';
 import { apiJson, requireAuth } from '/common/api.js';
 import { getWorkoutCategory } from '/common/workoutCategory.js';
+import {
+    formatDate,
+    formatElapsed,
+    loadWorkoutAnalytics,
+    monthsBefore,
+    sessionsInRange,
+    summarizeRecovery
+} from '/common/workoutAnalytics.js';
 
 if (!requireAuth()) {
     throw new Error('Authentication required.');
@@ -20,11 +28,11 @@ const currentStreak = document.getElementById('currentStreak');
 const adaptationHint = document.getElementById('adaptationHint');
 
 const recoveryScore = document.getElementById('recoveryScore');
+const recoveryScoreDate = document.getElementById('recoveryScoreDate');
 const fatigueValue = document.getElementById('fatigueValue');
-const injuryValue = document.getElementById('injuryValue');
-const performanceTrend = document.getElementById('performanceTrend');
+const fatigueDate = document.getElementById('fatigueDate');
+const recentWorkouts = document.getElementById('recentWorkouts');
 const fatigueBar = document.getElementById('fatigueBar');
-const injuryBar = document.getElementById('injuryBar');
 const muscleRecoveryList = document.getElementById('muscleRecoveryList');
 
 function dateOnly(value) {
@@ -35,10 +43,6 @@ function dateOnly(value) {
 
 function startOfDay(date) {
     return new Date(date.getFullYear(), date.getMonth(), date.getDate());
-}
-
-function toApiDateTime(date) {
-    return date.toISOString();
 }
 
 function formatDateTime(value) {
@@ -184,15 +188,13 @@ function exerciseWord(value) {
     return 'упражнений';
 }
 
-function updateStatistics(workouts) {
-    const completed = workouts.filter((workout) => workout.status === 'COMPLETED');
-
+function updateStatistics(completed) {
     if (totalWorkouts) {
         totalWorkouts.textContent = String(completed.length);
     }
 
     const completedDays = new Set(
-        completed.map((workout) => dateOnly(workout.completedAt ?? workout.scheduledAt))
+        completed.map((workout) => dateOnly(workout.completedAt))
     );
 
     let streak = 0;
@@ -208,22 +210,39 @@ function updateStatistics(workouts) {
     }
 }
 
-function setUnsupportedRecovery() {
-    [recoveryScore, fatigueValue, injuryValue, performanceTrend].forEach((element) => {
-        if (element) element.textContent = '—';
-    });
+function renderRecovery(sessions, today, tomorrow) {
+    const data = summarizeRecovery(sessions ?? []);
+    recoveryScore.textContent = data.wellness ? `${data.wellness.value}/5` : '—';
+    recoveryScore.parentElement.style.setProperty('--wellness-angle', `${(data.wellness?.value ?? 0) * 72}deg`);
+    recoveryScoreDate.textContent = data.wellness ? formatDate(data.wellness.completedAt) : 'Нет самооценок';
+    fatigueValue.textContent = data.fatigue ? `${data.fatigue.value} из 5` : '—';
+    fatigueDate.textContent = data.fatigue ? formatDate(data.fatigue.completedAt) : 'Нет самооценок';
+    fatigueBar.hidden = !data.fatigue;
+    fatigueBar.value = data.fatigue?.value ?? 0;
 
-    [fatigueBar, injuryBar].forEach((bar) => {
-        if (bar) bar.style.width = '0';
-    });
+    const from = new Date(today);
+    from.setDate(from.getDate() - 6);
+    recentWorkouts.textContent = sessions ? String(sessionsInRange(sessions, from, tomorrow).length) : '—';
 
-    if (muscleRecoveryList) {
-        muscleRecoveryList.innerHTML = `
-            <div class="muscle-placeholder">
-                <span>Данные восстановления появятся после подключения адаптации.</span>
-            </div>
-        `;
+    if (!data.groups.some((group) => group.lastAt)) {
+        const empty = document.createElement('div');
+        empty.className = 'muscle-placeholder';
+        empty.textContent = sessions ? 'Нагрузка появится после записи подходов.' : 'Не удалось загрузить данные восстановления.';
+        muscleRecoveryList.replaceChildren(empty);
+        return;
     }
+
+    muscleRecoveryList.replaceChildren(...data.groups.map(({ name, lastAt }) => {
+        const row = document.createElement('div');
+        row.className = 'muscle-recovery-row';
+        const group = document.createElement('span');
+        group.textContent = name;
+        const elapsed = document.createElement('span');
+        elapsed.textContent = lastAt ? formatElapsed(lastAt) : 'Нет данных';
+        if (lastAt) elapsed.title = formatDate(lastAt);
+        row.append(group, elapsed);
+        return row;
+    }));
 }
 
 function setAdaptationHint(message, status = 'pending') {
@@ -245,22 +264,19 @@ function delay(ms) {
 }
 
 async function loadDashboardData() {
-    const from = startOfDay(new Date());
+    const today = startOfDay(new Date());
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
 
-    const historyFrom = new Date(from);
-    historyFrom.setDate(historyFrom.getDate() - 365);
-    const historyTo = new Date(from);
-    historyTo.setDate(historyTo.getDate() + 1);
-
-    const [workouts, history] = await Promise.all([
+    const [workouts, analytics] = await Promise.all([
         apiJson('/api/workouts/upcoming'),
-        apiJson(`/api/workouts/history?from=${encodeURIComponent(toApiDateTime(historyFrom))}&to=${encodeURIComponent(toApiDateTime(historyTo))}`)
+        loadWorkoutAnalytics(monthsBefore(today, 12), tomorrow).catch(() => null)
     ]);
     const patterns = await apiJson('/api/workout-patterns');
 
-    updateStatistics(history ?? []);
+    if (analytics) updateStatistics(analytics);
     renderUpcoming(workouts ?? [], patterns ?? []);
-    setUnsupportedRecovery();
+    renderRecovery(analytics, today, tomorrow);
 }
 
 async function pollAdaptation() {
@@ -322,7 +338,7 @@ async function initialize() {
                 </div>
             </div>
         `;
-        setUnsupportedRecovery();
+        renderRecovery(null, startOfDay(new Date()), null);
     }
 
     void pollAdaptation();

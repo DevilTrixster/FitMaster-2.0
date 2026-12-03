@@ -6,6 +6,7 @@ import { IDatabaseExecutor } from '../../database/IDatabaseExecutor.js';
 
 import {
     exerciseMuscleGroupFindByExerciseId,
+    exerciseMuscleGroupFindByExerciseIds,
     exerciseMuscleGroupFindPrimaryByExerciseId,
     exerciseMuscleGroupFindByMuscleGroupId
 } from './query/ExerciseMuscleGroupQuery.js';
@@ -39,6 +40,16 @@ export class ExerciseMuscleGroupRepository implements IExerciseMuscleGroupReposi
         const result = await this.executor.query<ExerciseMuscleGroupRow>(
             exerciseMuscleGroupFindByExerciseId,
             [exerciseId]
+        );
+        return result.rows.map((row) => this.mapToEntity(row));
+    }
+
+    async findByExerciseIds(exerciseIds: number[]): Promise<ExerciseMuscleGroup[]> {
+        if (!exerciseIds.length) return [];
+
+        const result = await this.executor.query<ExerciseMuscleGroupRow>(
+            exerciseMuscleGroupFindByExerciseIds,
+            [exerciseIds]
         );
         return result.rows.map((row) => this.mapToEntity(row));
     }

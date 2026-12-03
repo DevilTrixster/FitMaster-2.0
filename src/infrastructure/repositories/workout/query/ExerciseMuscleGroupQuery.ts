@@ -28,6 +28,12 @@ export const exerciseMuscleGroupFindPrimaryByExerciseId = `
     LIMIT 1
 `;
 
+export const exerciseMuscleGroupFindByExerciseIds = `
+    SELECT *
+    FROM exercises_muscle_groups
+    WHERE exercise_id = ANY($1::integer[])
+`;
+
 export const exerciseMuscleGroupFindByMuscleGroupId = `
     SELECT
         id,

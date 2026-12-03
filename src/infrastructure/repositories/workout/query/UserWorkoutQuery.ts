@@ -159,6 +159,29 @@ export const userWorkoutFindUpcoming = `
     ORDER BY scheduled_at, id
 `;
 
+export const userWorkoutFindAnalyticsRecords = `
+    SELECT workout.id AS "workoutId", workout.completed_at AS "completedAt",
+           (pattern.type = 'ADAPTIVE' AND pattern.generation_source = 'ADAPTATION') AS "isAdaptive",
+           COALESCE(result.planned_data, workout.workout_plan) AS "plannedData",
+           result.actual_data AS "actualData",
+           COALESCE(replacements.data, '{}'::jsonb) AS replacements
+    FROM user_workout workout
+    JOIN workout_pattern pattern ON pattern.id = workout.pattern_id
+    LEFT JOIN user_workout_result result ON result.user_workout_id = workout.id
+    LEFT JOIN LATERAL (
+        SELECT jsonb_object_agg(
+            exercise.planned_exercise_id,
+            jsonb_build_object('exerciseId', exercise.exercise_id, 'adaptationData', exercise.adaptation_data)
+        ) AS data
+        FROM user_workout_exercises exercise
+        WHERE exercise.user_workout_id = workout.id
+          AND (exercise.exercise_id <> exercise.planned_exercise_id OR exercise.adaptation_data IS NOT NULL)
+    ) replacements ON TRUE
+    WHERE workout.user_id = $1 AND workout.status = 'COMPLETED'
+      AND workout.completed_at >= $2 AND workout.completed_at < $3
+    ORDER BY workout.completed_at, workout.id
+`;
+
 export const userWorkoutFindLatestByPatterns = `
     SELECT DISTINCT ON (pattern_id) *
     FROM user_workout

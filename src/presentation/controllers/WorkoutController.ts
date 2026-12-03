@@ -32,6 +32,7 @@ import { rescheduleUserWorkoutRequestSchema } from '../../application/workouts/v
 import { updateUserWorkoutExerciseRequestSchema } from '../../application/workouts/validation/UpdateUserWorkoutExerciseRequestSchema.js';
 import { updateUserWorkoutStatusRequestSchema } from '../../application/workouts/validation/UpdateUserWorkoutStatusRequestSchema.js';
 import { workoutResultSchema } from '../../application/workouts/validation/WorkoutResultSchema.js';
+import { GetWorkoutAnalyticsUseCase } from '../../application/workouts/usecases/GetWorkoutAnalyticsUseCase.js';
 import {
     UserWorkoutExerciseNotFoundError,
     UserWorkoutNotFoundError
@@ -48,6 +49,7 @@ export class WorkoutController {
         private readonly createUserWorkoutUseCase: ICreateUserWorkoutUseCase,
         private readonly ensureDefaultUserWorkoutsUseCase: IEnsureDefaultUserWorkoutsUseCase,
         private readonly getUserWorkoutUseCase: IGetUserWorkoutUseCase,
+        private readonly getWorkoutAnalyticsUseCase: GetWorkoutAnalyticsUseCase,
         private readonly updateUserWorkoutStatusUseCase: IUpdateUserWorkoutStatusUseCase,
         private readonly rescheduleUserWorkoutUseCase: IRescheduleUserWorkoutUseCase,
         private readonly getUserWorkoutExerciseUseCase: IGetUserWorkoutExerciseUseCase,
@@ -147,6 +149,12 @@ export class WorkoutController {
         );
 
         res.status(SuccessStatuses.OK.statusCode).json(workouts ?? []);
+    }
+
+    async getAnalytics(req: AuthenticatedRequest, res: Response): Promise<void> {
+        const { from, to } = getUserWorkoutsByDateRangeRequestSchema.parse(req.query);
+        const sessions = await this.getWorkoutAnalyticsUseCase.execute(req.auth.userId, from, to);
+        res.status(SuccessStatuses.OK.statusCode).json(sessions);
     }
 
     async getAdaptationStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
