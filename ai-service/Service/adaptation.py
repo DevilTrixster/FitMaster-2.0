@@ -4,7 +4,6 @@ from Main.llm import LLMClient
 from Schema.input import AdaptationGenerateRequest
 from Schema.output import AdaptationGenerateResponse
 from Service.builder import build_ai_context
-from Service.guards import validate_generated_workout
 from Service.indicators import build_indicators
 
 
@@ -48,8 +47,9 @@ class AdaptationService:
             current_catalog=current_catalog,
         )
 
+        if not context["available_exercises"]:
+            raise ValueError("No active exercises are available for adaptation")
         generated, used_model = self.llm.generate(context)
-        generated = validate_generated_workout(generated, current_catalog)
 
         # Persistence is intentionally done by TypeScript through
         # CreateWorkoutPatternUseCase -> workout_pattern. AI does not own a DB.

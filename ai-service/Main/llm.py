@@ -10,11 +10,14 @@ from typing import Any
 from pydantic import ValidationError
 
 from Schema.output import GeneratedWorkoutOutput
+from Service.guards import validate_generated_workout
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "openrouter/free"
-MAX_COMPLETION_TOKENS = 3000
+MAX_COMPLETION_TOKENS = 6000
+DEFAULT_GENERATION_TIMEOUT = 165.0
+MAX_ATTEMPT_TIMEOUT = 85.0
 
 
 class LLMClient:
@@ -51,15 +54,18 @@ class LLMClient:
 
 Правила:
 - Выбирай exercise_id ТОЛЬКО из available_exercises. Не придумывай ID и не добавляй упражнения вне каталога.
+- Если exercise_requirements задан, составь тренировку из 5–7 упражнений. Для основной группы выбери 3–4, для вспомогательной 2–3. Для каждой группы используй её exercise_ids и диапазон min_exercises–max_exercises. Сначала поставь упражнения на основную группу.
+- Учитывай основную нагрузку каждого упражнения. Например, участие трицепса в жиме для груди не заменяет отдельное упражнение на трицепс.
+- Если exercise_requirements пуст, сохрани направленность завершённой тренировки. Если каталог позволяет выделить основную и вспомогательную группы, подбери для них 3–4 и 2–3 упражнения соответственно.
 - Не повторяй exercise_id. order_index — целые числа подряд от 0.
 - Названия упражнений можно взять из каталога; сервер всё равно заменит их точными названиями из базы.
 - Учитывай fitness_goal, experience_level, нагрузку, динамику повторений и веса, фактическое выполнение подходов, замены, самочувствие и усталость. Не повышай нагрузку автоматически при плохом выполнении или высокой усталости.
 - Сохраняй тип измерения: reps/count для повторений, weight/kg для веса, duration/min_sec для времени (строка MM:SS), distance/metr для дистанции.
 - Каждый элемент target должен содержать type, metric и value. Для повторений значение должно быть целым числом больше 0; вес и дистанция могут быть 0 или больше.
-- Количество упражнений: от 1 до 12. Количество подходов: от 1 до 20. Отдых rest_seconds: целое число от 0 до 900.
+- Для упражнений подбирай число подходов и цели с учётом опыта и фактического выполнения. При добавлении упражнений адаптируй общее число подходов и вес. Допустимо 1–20 подходов на упражнение и целое число rest_seconds от 0 до 900.
 - Ответ — один JSON-объект, без markdown, reasoning, вступления и текста после JSON. Не добавляй поля вне описанной структуры.
 
-Формат ответа:
+Формат ответа (в примере показан один элемент массива, в ответе заполни весь план):
 {
   "name": "Название тренировки",
   "workout_plan": {
@@ -94,10 +100,12 @@ class LLMClient:
         # Retain some headroom for older .env values while allowing free models
         # enough time for a normal response and one repair attempt.
         try:
-            configured_timeout = float(os.getenv("AI_GENERATION_TIMEOUT_SECONDS", "100"))
+            configured_timeout = float(
+                os.getenv("AI_GENERATION_TIMEOUT_SECONDS", str(DEFAULT_GENERATION_TIMEOUT))
+            )
         except ValueError:
-            configured_timeout = 100.0
-        total_timeout = min(max(75.0, configured_timeout), 110.0)
+            configured_timeout = DEFAULT_GENERATION_TIMEOUT
+        total_timeout = min(max(135.0, configured_timeout), 180.0)
         deadline = time.monotonic() + total_timeout
 
         last_error: Exception | None = None
@@ -114,7 +122,7 @@ class LLMClient:
                     *messages,
                     {
                         "role": "assistant",
-                        "content": previous_raw[:5000]
+                        "content": previous_raw[:8000]
                         if previous_raw
                         else "Предыдущая попытка не вернула пригодный JSON.",
                     },
@@ -124,12 +132,12 @@ class LLMClient:
                             f"Предыдущая ошибка проверки: {last_error or 'неверный ответ'}. "
                             "Исправь ответ и верни только один полный JSON-объект. "
                             "Не добавляй комментарии, markdown или рассуждения. "
-                            "Проверь обязательные поля и используй только exercise_id из каталога."
+                            "Проверь обязательные поля, exercise_id из каталога и число упражнений для каждой группы."
                         ),
                     },
                 ]
 
-            attempt_timeout = min(55.0, max(3.0, remaining - 1.0))
+            attempt_timeout = min(MAX_ATTEMPT_TIMEOUT, remaining)
             try:
                 completion = self._create_completion(
                     attempt_messages,
@@ -176,7 +184,7 @@ class LLMClient:
             try:
                 payload = _normalize_generated_payload(_parse_json(raw))
                 generated = GeneratedWorkoutOutput.model_validate(payload)
-                self._validate_candidate(generated, context)
+                validate_generated_workout(generated, context)
                 return generated, str(used_model)
             except (RuntimeError, ValidationError, ValueError, TypeError) as exc:
                 last_error = exc
@@ -194,35 +202,6 @@ class LLMClient:
             "AI failed to return a valid workout JSON object after 2 attempts. "
             f"Last error: {last_error or 'request time budget exhausted'}"
         ) from last_error
-
-    @staticmethod
-    def _validate_candidate(
-        generated: GeneratedWorkoutOutput, context: dict[str, Any]
-    ) -> None:
-        """Catch model mistakes before returning, so the repair attempt can fix them."""
-        available = context.get("available_exercises")
-        if not isinstance(available, list) or not available:
-            return
-
-        allowed_ids = {
-            int(item["id"])
-            for item in available
-            if isinstance(item, dict) and item.get("id") is not None
-        }
-        exercises = generated.workout_plan.exercises
-        ids = [item.exercise_id for item in exercises]
-        if any(exercise_id not in allowed_ids for exercise_id in ids):
-            invalid_ids = sorted(set(ids) - allowed_ids)
-            raise ValueError(
-                f"exercise_id values {invalid_ids} are not in available_exercises; "
-                f"choose only from IDs {sorted(allowed_ids)}"
-            )
-        if len(ids) != len(set(ids)):
-            raise ValueError("exercise_id values must be unique")
-
-        indexes = [item.order_index for item in exercises]
-        if sorted(indexes) != list(range(len(exercises))):
-            raise ValueError("order_index values must be unique and contiguous from 0")
 
     @staticmethod
     def _message_text(content: Any) -> str:
@@ -245,10 +224,12 @@ class LLMClient:
         messages: list[dict[str, str]],
         timeout_seconds: float | None = None,
     ):
+        timeout = timeout_seconds if timeout_seconds is not None else MAX_ATTEMPT_TIMEOUT
+        deadline = time.monotonic() + timeout
         request = {
             "model": self.model,
             "max_tokens": MAX_COMPLETION_TOKENS,
-            "timeout": timeout_seconds or 50.0,
+            "timeout": timeout,
             "messages": messages,
             "extra_headers": {
                 "HTTP-Referer": os.getenv("AI_HTTP_REFERER", "http://localhost"),
@@ -281,9 +262,13 @@ class LLMClient:
             if not unsupported_json_mode:
                 raise
 
+            remaining = deadline - time.monotonic()
+            if remaining < 3:
+                raise
             logger.warning(
                 "Provider does not support JSON mode; retrying with prompt-only JSON instructions"
             )
+            request["timeout"] = remaining
             return self.client.chat.completions.create(**request)
 
     def ping(self, prompt: str = "Скажи 'FitMaster AI готов к работе' одной фразой.") -> dict:

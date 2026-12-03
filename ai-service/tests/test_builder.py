@@ -6,6 +6,47 @@ from Service.builder import build_ai_context
 
 
 class BuildAIContextTests(unittest.TestCase):
+    def test_legacy_back_workout_gets_biceps_options_from_the_active_catalog(self):
+        def exercise(exercise_id, code, *, active=True, equipment_type="dumbbell"):
+            return {
+                "id": exercise_id,
+                "name": f"Exercise {exercise_id}",
+                "equipment_type": equipment_type,
+                "is_active": active,
+                "muscle_groups": [{"code": code, "is_primary": True, "load_ratio": 1}],
+            }
+
+        workout = {
+            "source_workout_id": 7,
+            "status": "COMPLETED",
+            "planned_data": {"exercises": [{"exercise_id": 6, "order_index": 0}]},
+        }
+        catalog = [
+            exercise(6, "LATS", active=False),
+            exercise(13, "LATS"),
+            exercise(21, "SPINAL_ERECTORS"),
+            exercise(29, "LATS"),
+            exercise(12, "BICEPS"),
+            exercise(36, "BRACHIALIS"),
+            exercise(49, "TRICEPS"),
+            exercise(56, "LATS", equipment_type="cardio"),
+            exercise(89, "BICEPS"),
+        ]
+        context = build_ai_context(
+            profile={
+                "id": 1, "gender": "male", "height": 180, "weight": 80,
+                "experience_level": "beginner", "fitness_goal": "muscle_gain",
+                "preferred_workout_time": "18:00", "preferred_days": [1, 3, 5],
+            },
+            indicators={}, history=[workout], current_workout=workout, current_catalog=catalog,
+        )
+
+        self.assertEqual([item["id"] for item in context["available_exercises"]], [13, 21, 29, 12, 89])
+        self.assertEqual(context["exercise_requirements"], [
+            {"muscle_group": "BACK", "min_exercises": 3, "max_exercises": 4, "exercise_ids": [13, 21, 29]},
+            {"muscle_group": "BICEPS", "min_exercises": 2, "max_exercises": 3, "exercise_ids": [12, 89]},
+        ])
+
     def test_prompt_context_keeps_only_candidate_exercise_metrics(self) -> None:
         profile = {
             "id": 1,

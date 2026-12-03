@@ -31,6 +31,7 @@ class ExerciseInput(CamelModel):
     id: int = Field(gt=0)
     name: str = Field(min_length=1, max_length=100)
     equipment_type: str
+    is_active: bool = True
     muscle_groups: list[MuscleLoad] = Field(default_factory=list)
 
 

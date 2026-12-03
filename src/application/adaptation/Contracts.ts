@@ -63,6 +63,7 @@ export interface AdaptationWorkoutPayload {
         id: number;
         name: string;
         equipmentType: string;
+        isActive: boolean;
         muscleGroups: Array<{
             code: string;
             name: string;

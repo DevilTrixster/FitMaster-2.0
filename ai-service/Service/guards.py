@@ -1,41 +1,33 @@
 from __future__ import annotations
 
-from fastapi import HTTPException
 from Schema.output import GeneratedWorkoutOutput
 
 
 def validate_generated_workout(
     generated: GeneratedWorkoutOutput,
-    available_exercises: list[dict],
-) -> GeneratedWorkoutOutput:
-    catalog = {int(exercise["id"]): exercise for exercise in available_exercises}
+    context: dict,
+) -> None:
+    exercises = generated.workout_plan.exercises
+    ids = {exercise.exercise_id for exercise in exercises}
+    if len(ids) != len(exercises):
+        raise ValueError("exercise_id values must be unique")
 
-    plan = generated.workout_plan
+    if sorted(item.order_index for item in exercises) != list(range(len(exercises))):
+        raise ValueError("order_index values must be unique and contiguous from 0")
 
-    ids = [exercise.exercise_id for exercise in plan.exercises]
-    orders = [exercise.order_index for exercise in plan.exercises]
+    if "available_exercises" in context:
+        catalog = {item["id"]: item for item in context["available_exercises"]}
+        invalid_ids = ids - catalog.keys()
+        if invalid_ids:
+            raise ValueError(f"exercise_id values {sorted(invalid_ids)} are not in available_exercises")
+        for item in exercises:
+            item.exercise_name = catalog[item.exercise_id]["name"]
 
-    if len(ids) != len(set(ids)):
-        raise HTTPException(502, "AI generated duplicate exerciseId values")
-
-    if len(orders) != len(set(orders)):
-        raise HTTPException(502, "AI generated duplicate orderIndex values")
-
-    if sorted(orders) != list(range(len(orders))):
-        raise HTTPException(502, "AI generated non-contiguous orderIndex values")
-
-    for item in plan.exercises:
-        catalog_item = catalog.get(item.exercise_id)
-        if not catalog_item:
-            raise HTTPException(
-                502,
-                f"AI selected exercise {item.exercise_id} which is not in the active exercise catalog",
+    requirements = context.get("exercise_requirements", [])
+    for group in requirements:
+        count = len(ids.intersection(group["exercise_ids"]))
+        if not group["min_exercises"] <= count <= group["max_exercises"]:
+            raise ValueError(
+                f"{group['muscle_group']} has {count} exercises, "
+                f"expected {group['min_exercises']}–{group['max_exercises']}"
             )
-
-        # Название — не доверяем модели. Источник истины остаётся в TS/DB.
-        item.exercise_name = str(catalog_item["name"])
-
-    if not (1 <= len(plan.exercises) <= 12):
-        raise HTTPException(502, "AI generated invalid exercise count")
-
-    return generated

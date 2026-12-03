@@ -1,6 +1,92 @@
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
+
+
+MUSCLE_GROUPS = {
+    "CHEST": {"CHEST", "UPPER_CHEST", "MID_CHEST", "LOWER_CHEST"},
+    "TRICEPS": {"TRICEPS"},
+    "BACK": {"BACK", "LATS", "TRAPS", "RHOMBOIDS", "TERES_MAJOR", "SPINAL_ERECTORS"},
+    "BICEPS": {"BICEPS"},
+    "LEGS": {"LEGS", "QUADRICEPS", "GLUTES", "HAMSTRINGS", "ADDUCTORS", "CALVES"},
+    "CORE": {"CORE", "RECTUS_ABDOMINIS", "OBLIQUES", "TRANSVERSE_ABDOMINIS"},
+}
+SECONDARY_GROUP = {"CHEST": "TRICEPS", "BACK": "BICEPS", "LEGS": "CORE"}
+
+
+def _primary_group(exercise: dict[str, Any]) -> str | None:
+    if exercise.get("equipment_type") == "cardio":
+        return None
+
+    primary = max(
+        (muscle for muscle in exercise.get("muscle_groups", []) if muscle["is_primary"]),
+        key=lambda muscle: muscle["load_ratio"],
+        default=None,
+    )
+    if primary is None:
+        return None
+    return next(
+        (group for group, codes in MUSCLE_GROUPS.items() if primary["code"] in codes),
+        None,
+    )
+
+
+def _select_exercises(
+    workout: dict[str, Any], catalog: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    planned = sorted(workout["planned_data"]["exercises"], key=lambda item: item["order_index"])
+    planned_ids = [item["exercise_id"] for item in planned]
+    actual_ids = [item["exercise_id"] for item in workout.get("actual_data", {}).get("exercises", [])]
+    used_ids = set(planned_ids + actual_ids)
+
+    groups = {item["id"]: _primary_group(item) for item in catalog}
+    main_groups = Counter(
+        group for exercise_id in planned_ids
+        if (group := groups.get(exercise_id)) in SECONDARY_GROUP
+    )
+    main_group, count = next(iter(main_groups.most_common(1)), (None, 0))
+    active = [item for item in catalog if item.get("is_active", True)]
+
+    if main_group is not None and count * 2 > main_groups.total():
+        requirements = []
+        selected = []
+        for group, minimum, maximum in (
+            (main_group, 3, 4),
+            (SECONDARY_GROUP[main_group], 2, 3),
+        ):
+            candidates = sorted(
+                (item for item in active if groups[item["id"]] == group),
+                key=lambda item: (item["id"] not in used_ids, item["id"]),
+            )[:18]
+            requirements.append({
+                "muscle_group": group,
+                "min_exercises": minimum,
+                "max_exercises": maximum,
+                "exercise_ids": [item["id"] for item in candidates],
+            })
+            selected.extend(candidates)
+
+        if all(len(group["exercise_ids"]) >= group["min_exercises"] for group in requirements):
+            return selected, requirements
+
+    # Custom workouts may have different muscle groups or a limited catalog.
+    target_codes = {
+        muscle["code"]
+        for item in catalog if item["id"] in used_ids
+        for muscle in item.get("muscle_groups", [])
+        if muscle["is_primary"] or muscle["load_ratio"] >= 0.25
+    }
+
+    def relevance(item: dict[str, Any]) -> tuple[bool, float, int]:
+        muscle_score = sum(
+            muscle["load_ratio"] + (1.5 if muscle["is_primary"] else 0)
+            for muscle in item.get("muscle_groups", [])
+            if muscle["code"] in target_codes
+        )
+        return item["id"] not in used_ids, -muscle_score, item["id"]
+
+    return sorted(active, key=relevance)[:24], []
 
 
 def build_ai_context(
@@ -21,6 +107,7 @@ def build_ai_context(
     # OpenRouter. Indicators above are still calculated from the full event list
     # supplied by TypeScript; this only limits the raw workout examples in text.
     recent = completed_history[-5:]
+    available_exercises, exercise_requirements = _select_exercises(current_workout, current_catalog)
 
     def without_catalog(event: dict[str, Any]) -> dict[str, Any]:
         # The available catalog is passed once below. Duplicating it inside each
@@ -38,7 +125,7 @@ def build_ai_context(
         }
         allowed_ids = {
             str(item.get("id"))
-            for item in current_catalog
+            for item in available_exercises
             if item.get("id") is not None
         }
         metrics = source.get("exercise_metrics", {})
@@ -86,5 +173,6 @@ def build_ai_context(
         },
         "current_workout": without_catalog(current_workout),
         "recent_workouts": [without_catalog(item) for item in recent],
-        "available_exercises": current_catalog,
+        "available_exercises": available_exercises,
+        "exercise_requirements": exercise_requirements,
     }

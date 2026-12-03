@@ -19,17 +19,7 @@ import {
     IGenerateAdaptiveWorkoutUseCase
 } from '../Contracts.js';
 
-interface CatalogItem {
-    id: number;
-    name: string;
-    equipmentType: string;
-    muscleGroups: Array<{
-        code: string;
-        name: string;
-        loadRatio: number;
-        isPrimary: boolean;
-    }>;
-}
+type CatalogItem = AdaptationWorkoutPayload['exerciseCatalog'][number];
 
 export class GenerateAdaptiveWorkoutUseCase implements IGenerateAdaptiveWorkoutUseCase {
     constructor(
@@ -239,22 +229,27 @@ export class GenerateAdaptiveWorkoutUseCase implements IGenerateAdaptiveWorkoutU
                 muscleGroupsById
             );
 
-            const activeCatalog = activeExercises
-                .map((exercise) => catalogById.get(exercise.id!))
-                .filter((item): item is CatalogItem => Boolean(item));
-
             const profile = this.buildProfile(user);
+            const currentWorkoutExercises =
+                workoutExercisesByWorkoutId.get(workoutId) ??
+                (await workoutExerciseRepository.findByWorkoutId(workoutId));
+            const currentCatalog = new Map(
+                [...catalogById].filter(([, exercise]) => exercise.isActive)
+            );
+            // Keep muscle data for inactive exercises from the completed workout as well.
+            for (const exercise of this.buildHistoricalCatalog(
+                workout,
+                currentResult,
+                currentWorkoutExercises,
+                catalogById
+            )) {
+                currentCatalog.set(exercise.id, exercise);
+            }
             const currentWorkout = this.buildWorkoutPayload(
                 workout,
                 currentResult,
-                await workoutExerciseRepository.findByWorkoutId(workoutId),
-                activeCatalog
-            );
-            // Give the model alternatives for the same target muscles instead of
-            // sending the entire active exercise catalog on every generation.
-            currentWorkout.exerciseCatalog = this.selectRelevantCatalog(
-                currentWorkout,
-                activeCatalog
+                currentWorkoutExercises,
+                [...currentCatalog.values()]
             );
 
             const history = completedWorkouts
@@ -371,65 +366,12 @@ export class GenerateAdaptiveWorkoutUseCase implements IGenerateAdaptiveWorkoutU
             .filter((item): item is CatalogItem => Boolean(item));
     }
 
-    private selectRelevantCatalog(
-        workout: AdaptationWorkoutPayload,
-        catalog: CatalogItem[]
-    ): CatalogItem[] {
-        const workoutExerciseIds = new Set<number>([
-            ...workout.plannedData.exercises.map((item) => item.exerciseId),
-            ...workout.actualData.exercises.map((item) => item.exerciseId),
-            ...workout.replacements.map((item) => item.exerciseId)
-        ]);
-
-        const targetMuscles = new Set<string>();
-        for (const item of catalog) {
-            if (!workoutExerciseIds.has(item.id)) continue;
-            for (const muscle of item.muscleGroups) {
-                if (muscle.isPrimary || muscle.loadRatio >= 0.25) {
-                    targetMuscles.add(muscle.code);
-                }
-            }
-        }
-
-        const scored = catalog
-            .map((item) => {
-                const muscleScore = item.muscleGroups.reduce((score, muscle) => {
-                    if (!targetMuscles.has(muscle.code)) return score;
-                    return score + muscle.loadRatio + (muscle.isPrimary ? 1.5 : 0);
-                }, 0);
-                const alreadyUsed = workoutExerciseIds.has(item.id);
-                return {
-                    item,
-                    score: muscleScore + (alreadyUsed ? 100 : 0)
-                };
-            })
-            .filter((entry) => entry.score > 0)
-            .sort((a, b) => b.score - a.score || a.item.id - b.item.id);
-
-        // Preserve every exercise from the source/result even if its muscle
-        // metadata is incomplete, then cap the alternatives sent to the model so the prompt fits common free-model context limits.
-        const selected = scored.slice(0, 24).map((entry) => entry.item);
-        if (selected.length === 0) {
-            // Keep the request valid if old/inactive exercises have no current
-            // muscle metadata in the active catalog.
-            selected.push(...catalog.slice(0, 24));
-        }
-        const selectedIds = new Set(selected.map((item) => item.id));
-        for (const item of catalog) {
-            if (workoutExerciseIds.has(item.id) && !selectedIds.has(item.id)) {
-                selected.push(item);
-                selectedIds.add(item.id);
-            }
-        }
-
-        return selected;
-    }
-
     private buildCatalog(
         exercises: Array<{
             id?: number;
             name: string;
             equipmentType: string;
+            isActive: boolean;
         }>,
         relationsByExerciseId: Map<number, Awaited<ReturnType<IExerciseMuscleGroupRepository['findByExerciseId']>>>,
         muscleGroupsById: Map<number, { id?: number; code: string; name: string }>
@@ -441,6 +383,7 @@ export class GenerateAdaptiveWorkoutUseCase implements IGenerateAdaptiveWorkoutU
                     id: exercise.id!,
                     name: exercise.name,
                     equipmentType: exercise.equipmentType,
+                    isActive: exercise.isActive,
                     muscleGroups: (relationsByExerciseId.get(exercise.id!) ?? [])
                         .map((relation) => {
                             const group = muscleGroupsById.get(relation.muscleGroupId);
