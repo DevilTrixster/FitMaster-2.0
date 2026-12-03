@@ -13,7 +13,7 @@ class AdaptationService:
     def __init__(self, llm: LLMClient) -> None:
         self.llm = llm
 
-    def generate(self, request: AdaptationGenerateRequest) -> AdaptationGenerateResponse:
+    async def generate(self, request: AdaptationGenerateRequest) -> AdaptationGenerateResponse:
         if request.workout.user_id != request.profile.id:
             raise ValueError("Workout user_id does not match profile id")
         if request.workout.status != "COMPLETED":
@@ -49,7 +49,7 @@ class AdaptationService:
 
         if not context["available_exercises"]:
             raise ValueError("No active exercises are available for adaptation")
-        generated, used_model = self.llm.generate(context)
+        generated, used_model = await self.llm.generate(context)
 
         # Persistence is intentionally done by TypeScript through
         # CreateWorkoutPatternUseCase -> workout_pattern. AI does not own a DB.

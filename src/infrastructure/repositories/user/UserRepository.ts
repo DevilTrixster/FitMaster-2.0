@@ -71,8 +71,9 @@ export class UserRepository implements IUserRepository {
         });
     }
 
-    async findById(id: number): Promise<User | null> {
-        const result = await this.executor.query<UserRow>(userFindById, [id]);
+    async findById(id: number, lock = false): Promise<User | null> {
+        const query = lock ? `${userFindById} FOR NO KEY UPDATE` : userFindById;
+        const result = await this.executor.query<UserRow>(query, [id]);
 
         if (result.rows.length === 0) {
             return null;

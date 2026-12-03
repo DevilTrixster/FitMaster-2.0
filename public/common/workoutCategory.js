@@ -26,6 +26,7 @@ export function getWorkoutCategory(patterns, workout) {
     const patternMap = new Map((patterns ?? []).map((pattern) => [pattern.id, pattern]));
     let pattern = patternMap.get(workout?.patternId);
     const visited = new Set();
+    let textCategory;
 
     while (pattern && !visited.has(pattern.id)) {
         visited.add(pattern.id);
@@ -35,15 +36,12 @@ export function getWorkoutCategory(patterns, workout) {
             return rootCategory;
         }
 
-        const textCategory = categoryFromText(pattern);
-        if (textCategory) {
-            return textCategory;
-        }
+        textCategory ??= categoryFromText(pattern);
 
         pattern = pattern.parentPatternId
             ? patternMap.get(pattern.parentPatternId)
             : null;
     }
 
-    return 'Тренировка';
+    return textCategory ?? 'Тренировка';
 }

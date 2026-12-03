@@ -68,12 +68,12 @@ AI_API_KEY=REPLACE_WITH_OPENROUTER_KEY
 AI_BASE_URL=https://openrouter.ai/api/v1
 AI_MODEL=openrouter/free
 AI_SERVICE_URL=http://127.0.0.1:8000
-AI_SERVICE_TIMEOUT_MS=210000
-AI_GENERATION_TIMEOUT_SECONDS=165
+AI_SERVICE_TIMEOUT_MS=120000
+AI_GENERATION_TIMEOUT_SECONDS=90
 ```
 
 - **PostgreSQL.** Express подключается через `DB_*`, а миграции через `DATABASE_URL`. Укажи одну и ту же базу, роль, пароль и порт. `DB_PASSWORD` принимает исходный пароль, а в `DATABASE_URL` специальные символы кодируются, например `@` как `%40`. Если в `DB_PASSWORD` есть `#` или пробелы, заключи значение в кавычки.
-- **OpenRouter.** Достаточно `AI_API_KEY`. Имя `API_KEY` тоже поддерживается, если используешь его из `.env.example`. Запросы идут через `openrouter/free`, который динамически выбирает бесплатную модель. Лимит ответа составляет 6000 токенов, время генерации по умолчанию — 165 секунд. [Бесплатный маршрутизатор](https://openrouter.ai/openrouter/free) · [Квоты OpenRouter](https://openrouter.ai/docs/api/reference/limits)
+- **OpenRouter.** Достаточно `AI_API_KEY`. Имя `API_KEY` тоже поддерживается. Сервис сначала пробует бесплатные Gemma 4 с отключёнными рассуждениями. При сбоях доступны другая модель и маршрутизатор `openrouter/free`. Через `AI_MODEL` можно указать приоритетную модель с суффиксом `:free`. На одну модель отводится до 35 секунд, а общий лимит по умолчанию составляет 90 секунд. [Настройки рассуждений](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) · [Бесплатный маршрутизатор](https://openrouter.ai/openrouter/free)
 - **Авторизация.** `ACCESS_TOKEN_SECRET` подписывает токены входа. Храни секрет, пароль базы и ключ OpenRouter в локальном `.env`, который исключён из Git.
 
 ### 4. Создать базу и применить миграции
@@ -155,7 +155,7 @@ Set-Location .\ai-service
 | [Сайт FitMaster](http://localhost:3000/) | Открывается главная страница. |
 | [Express /health](http://localhost:3000/health) | Возвращает `status: ok`. |
 | [Стартовые шаблоны](http://localhost:3000/api/workout-patterns/type/DEFAULT) | PostgreSQL отдаёт `Default Chest`, `Default Back` и `Default Legs`. В них 5, 6 и 6 упражнений соответственно. |
-| [FastAPI /health](http://127.0.0.1:8000/health) | Возвращает `status: ok` и `model_router: openrouter/free`. |
+| [FastAPI /health](http://127.0.0.1:8000/health) | Возвращает `status: ok` и имя приоритетной модели в поле `model_router`. |
 | [FastAPI /docs](http://127.0.0.1:8000/docs) | Открывается Swagger UI для AI-сервиса. |
 | [FastAPI /health/ai](http://127.0.0.1:8000/health/ai) | Возвращает тестовый ответ и имя модели. Каждый вызов расходует один запрос OpenRouter. |
 

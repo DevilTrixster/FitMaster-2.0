@@ -6,6 +6,7 @@ import { IDatabaseExecutor } from '../../database/IDatabaseExecutor.js';
 
 import {
     workoutPatternFindById,
+    workoutPatternFindRootId,
     workoutPatternFindAll,
     workoutPatternFindByType,
     workoutPatternFindByParentPatternId,
@@ -48,6 +49,11 @@ export class UserWorkoutPatternRepository implements IUserWorkoutPatternReposito
         }
 
         return this.mapToEntity(result.rows[0]);
+    }
+
+    async findRootId(id: string): Promise<string | null> {
+        const result = await this.executor.query<{ id: string }>(workoutPatternFindRootId, [id]);
+        return result.rows[0]?.id ?? null;
     }
 
     async findAll(): Promise<UserWorkoutPattern[]> {

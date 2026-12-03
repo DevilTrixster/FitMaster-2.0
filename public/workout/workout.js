@@ -831,9 +831,6 @@ async function finishWorkout() {
         clearMessage();
         await saveResult();
 
-        // The dashboard uses this marker to show and poll the background
-        // adaptation job without keeping this completion screen waiting on AI.
-        sessionStorage.setItem('fitmaster.pendingAdaptationWorkoutId', String(workoutId));
         state.workout = await apiJson(`/api/workouts/${workoutId}/status`, {
             method: 'PATCH',
             body: { status: 'COMPLETED' }
@@ -846,7 +843,6 @@ async function finishWorkout() {
             window.location.assign('/user/dashboard/dashboard.html');
         }, 700);
     } catch (error) {
-        sessionStorage.removeItem('fitmaster.pendingAdaptationWorkoutId');
         finishWorkoutBtn.disabled = false;
         showMessage(error instanceof Error ? error.message : 'Не удалось завершить тренировку.');
     }

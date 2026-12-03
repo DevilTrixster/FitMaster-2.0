@@ -32,7 +32,7 @@ export class CreateUserWorkoutResultUseCase implements ICreateUserWorkoutResultU
 
             const resultRepository = repositories.getUserWorkoutResultRepository();
 
-            const workout = await workoutRepository.findByIdAndUserId(workoutId, userId);
+            const workout = await workoutRepository.findByIdAndUserId(workoutId, userId, true);
 
             if (!workout) {
                 throw new UserWorkoutNotFoundError(workoutId);

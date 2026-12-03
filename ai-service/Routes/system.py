@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-
 from fastapi import APIRouter
 
 from Main.llm import LLMClient
@@ -39,7 +37,7 @@ def create_system_router(
             "service": "FitMaster AI Service",
             "database": "managed by the main TypeScript application",
             "ai": ai_status,
-            "model_router": "openrouter/free",
+            "model_router": llm.models[0] if llm else None,
             "ai_test": "/health/ai",
         }
         if startup_error:
@@ -54,6 +52,6 @@ def create_system_router(
                 "status": "error",
                 "error": startup_error or "LLM client is not initialized",
             }
-        return await asyncio.to_thread(llm.ping, TEST_PROMPT)
+        return await llm.ping(TEST_PROMPT)
 
     return router

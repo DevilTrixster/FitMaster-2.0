@@ -18,7 +18,6 @@ new Navbar(navbarRoot, { authenticated: true }).render();
 const totalWorkouts = document.getElementById('totalWorkouts');
 const currentStreak = document.getElementById('currentStreak');
 const adaptationHint = document.getElementById('adaptationHint');
-const pendingAdaptationStorageKey = 'fitmaster.pendingAdaptationWorkoutId';
 
 const recoveryScore = document.getElementById('recoveryScore');
 const fatigueValue = document.getElementById('fatigueValue');
@@ -116,28 +115,20 @@ async function startWorkout(workoutId, button) {
     }
 }
 
-function renderUpcoming(workouts, patterns) {
-    const upcoming = workouts
-        .filter((workout) => workout.status === 'PLANNED' || workout.status === 'IN_PROGRESS')
-        .sort((a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime())
-        .slice(0, 6);
-
+function renderUpcoming(upcoming, patterns) {
     if (!upcoming.length) {
         renderEmpty();
         return;
     }
 
     upcomingWorkoutsRoot.replaceChildren();
+    const patternTypes = new Map(patterns.map(({ id, type }) => [id, type]));
 
     upcoming.forEach((workout) => {
         const card = document.createElement('article');
         card.className = 'dashboard-workout-card';
 
         const info = document.createElement('div');
-
-        const eyebrow = document.createElement('span');
-        eyebrow.className = 'dashboard-panel-eyebrow';
-        eyebrow.textContent = statusLabel(workout.status);
 
         const title = document.createElement('h3');
         title.textContent = getWorkoutCategory(patterns, workout);
@@ -146,7 +137,14 @@ function renderUpcoming(workouts, patterns) {
         const meta = document.createElement('p');
         meta.textContent = `${formatDateTime(workout.scheduledAt)} · ${exerciseCount} ${exerciseWord(exerciseCount)}`;
 
-        info.append(eyebrow, title, meta);
+        const patternType = patternTypes.get(workout.patternId);
+        if (patternType === 'DEFAULT' || patternType === 'ADAPTIVE') {
+            const eyebrow = document.createElement('span');
+            eyebrow.className = 'dashboard-panel-eyebrow';
+            eyebrow.textContent = patternType === 'DEFAULT' ? 'Базовая' : 'Адаптивная';
+            info.append(eyebrow);
+        }
+        info.append(title, meta);
 
         const actions = document.createElement('div');
         actions.className = 'dashboard-workout-card-actions';
@@ -247,89 +245,72 @@ function delay(ms) {
 }
 
 async function loadDashboardData() {
-    const now = new Date();
-    const from = startOfDay(now);
-    // The next adaptive workout can be scheduled on a free preferred day beyond
-    // the next month, so load the complete scheduling horizon.
-    const to = new Date(now);
-    to.setDate(to.getDate() + 366);
+    const from = startOfDay(new Date());
 
     const historyFrom = new Date(from);
     historyFrom.setDate(historyFrom.getDate() - 365);
     const historyTo = new Date(from);
     historyTo.setDate(historyTo.getDate() + 1);
 
-    const workoutsUrl = `/api/workouts?from=${encodeURIComponent(toApiDateTime(from))}&to=${encodeURIComponent(toApiDateTime(to))}`;
-    let [workouts, patterns, history] = await Promise.all([
-        apiJson(workoutsUrl),
-        apiJson('/api/workout-patterns'),
+    const [workouts, history] = await Promise.all([
+        apiJson('/api/workouts/upcoming'),
         apiJson(`/api/workouts/history?from=${encodeURIComponent(toApiDateTime(historyFrom))}&to=${encodeURIComponent(toApiDateTime(historyTo))}`)
     ]);
-
-    if (!(workouts ?? []).length) {
-        await apiJson('/api/workouts/defaults', {
-            method: 'POST',
-            body: {}
-        });
-
-        [workouts, patterns] = await Promise.all([
-            apiJson(workoutsUrl),
-            apiJson('/api/workout-patterns')
-        ]);
-    }
+    const patterns = await apiJson('/api/workout-patterns');
 
     updateStatistics(history ?? []);
     renderUpcoming(workouts ?? [], patterns ?? []);
     setUnsupportedRecovery();
 }
 
-async function pollAdaptation(sourceWorkoutId) {
-    const deadline = Date.now() + 240_000;
-    setAdaptationHint('Тренировка завершена. Готовим следующую тренировку по твоим результатам…');
+async function pollAdaptation() {
+    const deadline = Date.now() + 600_000;
 
     while (Date.now() < deadline) {
         try {
-            const job = await apiJson(
-                `/api/workouts/adaptation/status?sourceWorkoutId=${encodeURIComponent(sourceWorkoutId)}`
-            );
+            const job = await apiJson('/api/workouts/adaptation/status');
 
             if (job.status === 'COMPLETED') {
                 await loadDashboardData();
-                sessionStorage.removeItem(pendingAdaptationStorageKey);
-                setAdaptationHint('Новая тренировка готова и добавлена в расписание.', 'completed');
+                setAdaptationHint('Новая тренировка по твоим результатам добавлена в конец очереди.', 'completed');
                 return;
             }
 
-            if (job.status === 'FAILED' || job.status === 'NOT_FOUND') {
-                sessionStorage.removeItem(pendingAdaptationStorageKey);
+            if (job.status === 'FAILED') {
+                await loadDashboardData();
                 setAdaptationHint(
-                    'Тренировка сохранена, но автоматически подготовить следующую не удалось. Попробуй обновить страницу позже.',
+                    'Нейросеть не смогла подготовить тренировку. Обнови страницу, чтобы повторить.',
                     'failed'
                 );
                 return;
             }
 
+            if (job.status === 'SKIPPED' || job.status === 'NOT_FOUND') {
+                hideAdaptationHint();
+                return;
+            }
+
             setAdaptationHint(
                 job.status === 'RUNNING'
-                    ? 'Анализируем результаты и подбираем упражнения для следующей тренировки…'
-                    : 'Тренировка завершена. Подготавливаем адаптацию…'
+                    ? 'Анализируем результаты и подбираем упражнения для тренировки в конце очереди…'
+                    : 'Подготавливаем тренировку по твоим результатам…'
             );
         } catch {
             // A brief network issue should not turn a saved training into a failure.
-            setAdaptationHint('Тренировка сохранена. Проверяем готовность следующей тренировки…');
+            setAdaptationHint('Тренировка сохранена. Проверяем готовность нового плана…');
         }
 
         await delay(2500);
     }
 
-    // Keep the marker so that reloading the dashboard resumes polling.
     setAdaptationHint(
-        'Результат сохранён. Подготовка следующей тренировки занимает больше обычного; список продолжит обновляться после повторного открытия страницы.'
+        'Подготовка нового плана занимает больше времени. Обнови страницу, чтобы проверить готовность.'
     );
 }
 
 async function initialize() {
     try {
+        await apiJson('/api/workouts/defaults', { method: 'POST', body: {} });
         await loadDashboardData();
     } catch (error) {
         upcomingWorkoutsRoot.innerHTML = `
@@ -344,12 +325,7 @@ async function initialize() {
         setUnsupportedRecovery();
     }
 
-    const pendingWorkoutId = Number(sessionStorage.getItem(pendingAdaptationStorageKey));
-    if (Number.isInteger(pendingWorkoutId) && pendingWorkoutId > 0) {
-        void pollAdaptation(pendingWorkoutId);
-    } else {
-        hideAdaptationHint();
-    }
+    void pollAdaptation();
 }
 
 document.addEventListener('DOMContentLoaded', initialize);

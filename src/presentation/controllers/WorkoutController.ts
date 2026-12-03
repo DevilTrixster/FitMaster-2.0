@@ -72,6 +72,7 @@ export class WorkoutController {
         const workouts = await this.ensureDefaultUserWorkoutsUseCase.execute(
             req.auth.userId
         );
+        this.adaptationJobTracker.start(req.auth.userId);
 
         res.status(
             workouts.length
@@ -104,6 +105,14 @@ export class WorkoutController {
         });
 
         res.status(SuccessStatuses.OK.statusCode).json(workout);
+    }
+
+    async getUpcoming(req: AuthenticatedRequest, res: Response): Promise<void> {
+        const workouts = await this.getUserWorkoutUseCase.execute(req.auth.userId, {
+            type: 'upcoming'
+        });
+
+        res.status(SuccessStatuses.OK.statusCode).json(workouts ?? []);
     }
 
     async getByDateRange(req: AuthenticatedRequest, res: Response): Promise<void> {
@@ -141,11 +150,10 @@ export class WorkoutController {
     }
 
     async getAdaptationStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
-        const workoutId = z.coerce.number().int().positive().parse(req.query.sourceWorkoutId);
-        const status = this.adaptationJobTracker.getStatus(req.auth.userId, workoutId);
+        const status = this.adaptationJobTracker.getStatus(req.auth.userId);
 
         res.status(SuccessStatuses.OK.statusCode).json(
-            status ?? { workoutId, status: 'NOT_FOUND' }
+            status ?? { workoutId: null, status: 'NOT_FOUND' }
         );
     }
 

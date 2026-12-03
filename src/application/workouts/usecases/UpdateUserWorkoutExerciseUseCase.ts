@@ -25,7 +25,7 @@ export class UpdateUserWorkoutExerciseUseCase implements IUpdateUserWorkoutExerc
             const workoutExerciseRepository = repositories.getUserWorkoutExerciseRepository();
             const exerciseRepository = repositories.getExerciseRepository();
 
-            const workout = await workoutRepository.findByIdAndUserId(request.workoutId, userId);
+            const workout = await workoutRepository.findByIdAndUserId(request.workoutId, userId, true);
 
             if (!workout) {
                 throw new UserWorkoutNotFoundError(request.workoutId);

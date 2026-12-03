@@ -1,10 +1,13 @@
+import asyncio
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, patch
 
 from Main.llm import (
     LLMClient,
+    MAX_COMPLETION_TOKENS,
+    OPTIONAL_REASONING_MODELS,
     _normalize_generated_payload,
     _parse_json,
 )
@@ -75,8 +78,8 @@ class ParseJsonTests(unittest.TestCase):
         )
 
 
-class LLMRetryTests(unittest.TestCase):
-    def test_retries_when_total_count_is_valid_but_secondary_group_is_short(self):
+class LLMRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retries_when_total_count_is_valid_but_secondary_group_is_short(self):
         def response(ids):
             payload = json.loads(VALID_RESPONSE)
             exercise = payload["workout_plan"]["exercises"][0]
@@ -87,13 +90,13 @@ class LLMRetryTests(unittest.TestCase):
             return completion(json.dumps(payload))
 
         client = LLMClient.__new__(LLMClient)
-        client.model = "openrouter/free"
-        client._create_completion = Mock(side_effect=[
+        client.models = OPTIONAL_REASONING_MODELS
+        client._create_completion = AsyncMock(side_effect=[
             response([2, 10, 30, 42, 49]),
             response([2, 30, 42, 49, 60]),
         ])
 
-        result, _ = client.generate({
+        result, _ = await client.generate({
             "available_exercises": [
                 {"id": exercise_id, "name": f"Catalog name {exercise_id}"}
                 for exercise_id in (2, 10, 30, 42, 49, 60)
@@ -110,30 +113,30 @@ class LLMRetryTests(unittest.TestCase):
         self.assertEqual([item.exercise_id for item in result.workout_plan.exercises], [2, 30, 42, 49, 60])
         self.assertEqual(result.workout_plan.exercises[-1].exercise_name, "Catalog name 60")
 
-    def test_retries_after_non_json_response_and_reports_actual_model(self):
+    async def test_retries_after_non_json_response_and_reports_actual_model(self):
         client = LLMClient.__new__(LLMClient)
-        client.model = "openrouter/free"
-        client._create_completion = Mock(side_effect=[
+        client.models = OPTIONAL_REASONING_MODELS
+        client._create_completion = AsyncMock(side_effect=[
             completion("I will think about the workout now.", "model-one:free"),
             completion(VALID_RESPONSE, "model-two:free"),
         ])
 
-        result, model = client.generate({"current_workout": {"status": "COMPLETED"}})
+        result, model = await client.generate({"current_workout": {"status": "COMPLETED"}})
 
         self.assertEqual(result.name, "Тренировка адаптации")
         self.assertEqual(model, "model-two:free")
         self.assertEqual(client._create_completion.call_count, 2)
 
-    def test_retries_when_model_selects_exercise_outside_catalog(self):
+    async def test_retries_when_model_selects_exercise_outside_catalog(self):
         client = LLMClient.__new__(LLMClient)
-        client.model = "openrouter/free"
+        client.models = OPTIONAL_REASONING_MODELS
         invalid = VALID_RESPONSE.replace("\"exercise_id\": 12", "\"exercise_id\": 999")
-        client._create_completion = Mock(side_effect=[
+        client._create_completion = AsyncMock(side_effect=[
             completion(invalid, "model-one:free"),
             completion(VALID_RESPONSE, "model-two:free"),
         ])
 
-        result, model = client.generate({
+        result, model = await client.generate({
             "available_exercises": [{"id": 12, "name": "Упражнение"}],
             "current_workout": {"status": "COMPLETED"},
         })
@@ -142,32 +145,64 @@ class LLMRetryTests(unittest.TestCase):
         self.assertEqual(model, "model-two:free")
         self.assertEqual(client._create_completion.call_count, 2)
 
-    def test_empty_response_is_retried_and_diagnosed(self):
+    async def test_reasoning_only_response_at_token_limit_switches_models(self):
         client = LLMClient.__new__(LLMClient)
-        client.model = "openrouter/free"
+        client.is_openrouter = True
+        client.models = OPTIONAL_REASONING_MODELS
         empty = SimpleNamespace(
             choices=[SimpleNamespace(
                 message=SimpleNamespace(content=None, reasoning="reasoning only", refusal=None),
-                finish_reason="stop",
-                native_finish_reason="stop",
+                finish_reason="length",
             )],
             model="model-one:free",
             id="gen-test",
             usage=SimpleNamespace(
-                completion_tokens=80,
-                completion_tokens_details=SimpleNamespace(reasoning_tokens=80),
+                completion_tokens=6000,
+                completion_tokens_details=SimpleNamespace(reasoning_tokens=5393),
             ),
         )
-        client._create_completion = Mock(side_effect=[empty, completion(VALID_RESPONSE)])
-        result, _ = client.generate({"current_workout": {"status": "COMPLETED"}})
+        create = AsyncMock(side_effect=[empty, completion(VALID_RESPONSE)])
+        client.client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+        )
+        result, _ = await client.generate({"current_workout": {"status": "COMPLETED"}})
         self.assertEqual(result.name, "Тренировка адаптации")
-        self.assertEqual(client._create_completion.call_count, 2)
-        self.assertNotIn("reasoning", result.model_dump_json().lower())
+        self.assertEqual(
+            [request.kwargs["model"] for request in create.await_args_list],
+            list(OPTIONAL_REASONING_MODELS),
+        )
+        for request in create.await_args_list:
+            self.assertEqual(request.kwargs["extra_body"], {"reasoning": {"enabled": False}})
+        self.assertEqual(
+            create.await_args_list[0].kwargs["messages"],
+            create.await_args_list[1].kwargs["messages"],
+        )
 
-    def test_falls_back_when_provider_rejects_json_mode(self):
+    async def test_slow_provider_is_cancelled_before_switching_models(self):
         client = LLMClient.__new__(LLMClient)
-        client.model = "openrouter/free"
-        create = Mock(side_effect=[
+        client.models = OPTIONAL_REASONING_MODELS
+        cancelled = asyncio.Event()
+
+        async def provider(*args, model, **kwargs):
+            if model == OPTIONAL_REASONING_MODELS[0]:
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled.set()
+            return completion(VALID_RESPONSE)
+
+        client._create_completion = AsyncMock(side_effect=provider)
+        timeout = asyncio.timeout
+        with patch("Main.llm.asyncio.timeout", side_effect=lambda _: timeout(0.01)):
+            result, _ = await client.generate({"current_workout": {"status": "COMPLETED"}})
+
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(result.name, "Тренировка адаптации")
+
+    async def test_falls_back_when_provider_rejects_json_mode(self):
+        client = LLMClient.__new__(LLMClient)
+        client.is_openrouter = True
+        create = AsyncMock(side_effect=[
             RuntimeError("response_format json_object is not supported by this model"),
             completion('{"ok": true}'),
         ])
@@ -175,15 +210,15 @@ class LLMRetryTests(unittest.TestCase):
             chat=SimpleNamespace(completions=SimpleNamespace(create=create))
         )
 
-        result = client._create_completion(
-            [{"role": "user", "content": "JSON"}], timeout_seconds=5
+        result = await client._create_completion(
+            [{"role": "user", "content": "JSON"}], model="openrouter/free", timeout_seconds=5
         )
 
         self.assertEqual(result.choices[0].message.content, '{"ok": true}')
         self.assertEqual(create.call_count, 2)
         for request in create.call_args_list:
             self.assertEqual(request.kwargs["model"], "openrouter/free")
-            self.assertEqual(request.kwargs["max_tokens"], 6000)
+            self.assertEqual(request.kwargs["max_tokens"], MAX_COMPLETION_TOKENS)
         self.assertLessEqual(create.call_args_list[1].kwargs["timeout"], 5)
         self.assertEqual(
             create.call_args_list[0].kwargs["response_format"],

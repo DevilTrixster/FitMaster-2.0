@@ -36,11 +36,11 @@ export function createUseCases(
 ) {
     const createWorkoutPattern = new CreateWorkoutPatternUseCase(database);
     const createUserWorkout = new CreateUserWorkoutUseCase(database);
+    const ensureDefaultUserWorkouts = new EnsureDefaultUserWorkoutsUseCase(database);
     const generateAdaptiveWorkout = new GenerateAdaptiveWorkoutUseCase(
         database,
         adaptationClient,
-        createWorkoutPattern,
-        createUserWorkout
+        createWorkoutPattern
     );
     const adaptationJobTracker = new AdaptiveWorkoutJobTracker(generateAdaptiveWorkout);
 
@@ -64,7 +64,7 @@ export function createUseCases(
 
         // Workouts
         createUserWorkout,
-        ensureDefaultUserWorkouts: new EnsureDefaultUserWorkoutsUseCase(database),
+        ensureDefaultUserWorkouts,
         getUserWorkout: new GetUserWorkoutUseCase(database),
         adaptationJobTracker,
         updateUserWorkoutStatus: new UpdateUserWorkoutStatusUseCase(

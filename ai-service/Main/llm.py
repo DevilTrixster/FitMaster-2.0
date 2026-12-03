@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
+from openai import AsyncOpenAI, AuthenticationError
 from pydantic import ValidationError
 
 from Schema.output import GeneratedWorkoutOutput
@@ -14,41 +17,46 @@ from Service.guards import validate_generated_workout
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "openrouter/free"
-MAX_COMPLETION_TOKENS = 6000
-DEFAULT_GENERATION_TIMEOUT = 165.0
-MAX_ATTEMPT_TIMEOUT = 85.0
+FREE_ROUTER = "openrouter/free"
+OPTIONAL_REASONING_MODELS = (
+    "google/gemma-4-26b-a4b-it:free",
+    "google/gemma-4-31b-it:free",
+)
+MAX_COMPLETION_TOKENS = 2400
+DEFAULT_GENERATION_TIMEOUT = 90.0
+MAX_ATTEMPT_TIMEOUT = 35.0
 
 
 class LLMClient:
-    """OpenAI-compatible client configured to use OpenRouter's free-model router."""
+    """Generate validated workouts using free OpenRouter models."""
 
     def __init__(self) -> None:
         self.api_key = os.getenv("AI_API_KEY") or os.getenv("API_KEY")
         if not self.api_key:
             raise RuntimeError("AI_API_KEY or API_KEY is not configured")
 
-        self.base_url = os.getenv("AI_BASE_URL", "https://openrouter.ai/api/v1")
+        base_url = os.getenv("AI_BASE_URL", "https://openrouter.ai/api/v1")
+        self.is_openrouter = urlsplit(base_url).hostname == "openrouter.ai"
         configured_model = (os.getenv("AI_MODEL") or "").strip()
-        # Keep model selection dynamic: OpenRouter chooses from the free models
-        # currently available instead of pinning FitMaster to a model that may vanish.
-        self.model = DEFAULT_MODEL
-        if configured_model and configured_model != DEFAULT_MODEL:
+        if self.is_openrouter:
+            preferred = (configured_model,) if configured_model.endswith(":free") else ()
+            direct_models = tuple(dict.fromkeys((*preferred, *OPTIONAL_REASONING_MODELS)))
+            self.models = (*direct_models[:2], FREE_ROUTER)
+        else:
+            self.models = (configured_model or FREE_ROUTER,) * 2
+        if self.is_openrouter and configured_model and configured_model not in self.models:
             logger.warning(
-                "Ignoring AI_MODEL=%s; FitMaster uses %s to keep generation free and dynamic",
+                "Ignoring AI_MODEL=%s because FitMaster uses free OpenRouter models",
                 configured_model,
-                DEFAULT_MODEL,
             )
 
-        from openai import OpenAI
-
-        self.client = OpenAI(
-            base_url=self.base_url,
+        self.client = AsyncOpenAI(
+            base_url=base_url,
             api_key=self.api_key,
             max_retries=0,
         )
 
-    def generate(self, context: dict[str, Any]) -> tuple[GeneratedWorkoutOutput, str]:
+    async def generate(self, context: dict[str, Any]) -> tuple[GeneratedWorkoutOutput, str]:
         system_prompt = """
 Ты — движок адаптации FitMaster. Создай следующий шаблон тренировки пользователя по переданному профилю, текущей завершённой тренировке и истории.
 
@@ -57,11 +65,10 @@ class LLMClient:
 - Если exercise_requirements задан, составь тренировку из 5–7 упражнений. Для основной группы выбери 3–4, для вспомогательной 2–3. Для каждой группы используй её exercise_ids и диапазон min_exercises–max_exercises. Сначала поставь упражнения на основную группу.
 - Учитывай основную нагрузку каждого упражнения. Например, участие трицепса в жиме для груди не заменяет отдельное упражнение на трицепс.
 - Если exercise_requirements пуст, сохрани направленность завершённой тренировки. Если каталог позволяет выделить основную и вспомогательную группы, подбери для них 3–4 и 2–3 упражнения соответственно.
-- Не повторяй exercise_id. order_index — целые числа подряд от 0.
-- Названия упражнений можно взять из каталога; сервер всё равно заменит их точными названиями из базы.
+- Не повторяй exercise_id. Расположи упражнения в порядке выполнения.
 - Учитывай fitness_goal, experience_level, нагрузку, динамику повторений и веса, фактическое выполнение подходов, замены, самочувствие и усталость. Не повышай нагрузку автоматически при плохом выполнении или высокой усталости.
 - Сохраняй тип измерения: reps/count для повторений, weight/kg для веса, duration/min_sec для времени (строка MM:SS), distance/metr для дистанции.
-- Каждый элемент target должен содержать type, metric и value. Для повторений значение должно быть целым числом больше 0; вес и дистанция могут быть 0 или больше.
+- Каждый элемент target должен содержать type и value. Повторения — целое число больше 0; вес и дистанция — число от 0.
 - Для упражнений подбирай число подходов и цели с учётом опыта и фактического выполнения. При добавлении упражнений адаптируй общее число подходов и вес. Допустимо 1–20 подходов на упражнение и целое число rest_seconds от 0 до 900.
 - Ответ — один JSON-объект, без markdown, reasoning, вступления и текста после JSON. Не добавляй поля вне описанной структуры.
 
@@ -73,12 +80,10 @@ class LLMClient:
     "exercises": [
       {
         "exercise_id": 123,
-        "exercise_name": "название из каталога",
-        "order_index": 0,
         "sets": 3,
         "target": [
-          {"type": "reps", "metric": "count", "value": 8},
-          {"type": "weight", "metric": "kg", "value": 40}
+          {"type": "reps", "value": 8},
+          {"type": "weight", "value": 40}
         ]
       }
     ]
@@ -97,65 +102,64 @@ class LLMClient:
             {"role": "user", "content": user_prompt},
         ]
 
-        # Retain some headroom for older .env values while allowing free models
-        # enough time for a normal response and one repair attempt.
         try:
             configured_timeout = float(
                 os.getenv("AI_GENERATION_TIMEOUT_SECONDS", str(DEFAULT_GENERATION_TIMEOUT))
             )
         except ValueError:
             configured_timeout = DEFAULT_GENERATION_TIMEOUT
-        total_timeout = min(max(135.0, configured_timeout), 180.0)
+        total_timeout = min(max(5.0, configured_timeout), MAX_ATTEMPT_TIMEOUT * 3)
         deadline = time.monotonic() + total_timeout
 
         last_error: Exception | None = None
-        previous_raw = ""
+        validation_feedback = ""
+        attempts = 0
 
-        for attempt in range(2):
+        for model in self.models:
             remaining = deadline - time.monotonic()
             if remaining < 3:
                 break
 
+            attempts += 1
             attempt_messages = messages
-            if attempt == 1:
+            if validation_feedback:
                 attempt_messages = [
                     *messages,
                     {
-                        "role": "assistant",
-                        "content": previous_raw[:8000]
-                        if previous_raw
-                        else "Предыдущая попытка не вернула пригодный JSON.",
-                    },
-                    {
                         "role": "user",
                         "content": (
-                            f"Предыдущая ошибка проверки: {last_error or 'неверный ответ'}. "
-                            "Исправь ответ и верни только один полный JSON-объект. "
-                            "Не добавляй комментарии, markdown или рассуждения. "
-                            "Проверь обязательные поля, exercise_id из каталога и число упражнений для каждой группы."
+                            f"Предыдущий план не прошёл проверку: {validation_feedback}. "
+                            "Верни полный JSON и учти эту ошибку."
                         ),
                     },
                 ]
 
             attempt_timeout = min(MAX_ATTEMPT_TIMEOUT, remaining)
             try:
-                completion = self._create_completion(
-                    attempt_messages,
-                    timeout_seconds=attempt_timeout,
-                )
+                async with asyncio.timeout(attempt_timeout):
+                    completion = await self._create_completion(
+                        attempt_messages,
+                        model=model,
+                        timeout_seconds=attempt_timeout,
+                    )
+            except AuthenticationError:
+                raise
             except Exception as exc:
-                last_error = exc
+                last_error = exc if not isinstance(exc, TimeoutError) else RuntimeError(
+                    f"Model {model} exceeded its {attempt_timeout:.0f}-second deadline"
+                )
                 logger.warning(
-                    "AI adaptation attempt %s failed to call the provider: %s",
-                    attempt + 1,
-                    str(exc)[:500],
+                    "AI adaptation attempt %s could not get a response (model=%s): %s",
+                    attempts,
+                    model,
+                    str(last_error)[:500],
                 )
                 continue
 
             choice = completion.choices[0] if completion.choices else None
             message = choice.message if choice else None
             raw = self._message_text(getattr(message, "content", None)) if message else ""
-            used_model = getattr(completion, "model", None) or self.model
+            used_model = getattr(completion, "model", None) or model
             finish_reason = getattr(choice, "finish_reason", "no_choices") if choice else "no_choices"
 
             if not raw.strip():
@@ -165,12 +169,11 @@ class LLMClient:
                     "AI returned an empty response "
                     f"(model={used_model!r}, finish_reason={finish_reason!r})"
                 )
-                previous_raw = ""
                 logger.warning(
                     "AI adaptation attempt %s returned no final text "
                     "(model=%s, finish_reason=%s, reasoning_present=%s, refusal_present=%s, "
                     "completion_tokens=%s, reasoning_tokens=%s)",
-                    attempt + 1,
+                    attempts,
                     used_model,
                     finish_reason,
                     bool(getattr(message, "reasoning", None)) if message else False,
@@ -180,7 +183,6 @@ class LLMClient:
                 )
                 continue
 
-            previous_raw = raw
             try:
                 payload = _normalize_generated_payload(_parse_json(raw))
                 generated = GeneratedWorkoutOutput.model_validate(payload)
@@ -188,10 +190,11 @@ class LLMClient:
                 return generated, str(used_model)
             except (RuntimeError, ValidationError, ValueError, TypeError) as exc:
                 last_error = exc
+                validation_feedback = str(exc)[:400]
                 logger.warning(
                     "AI adaptation attempt %s returned invalid workout JSON "
                     "(model=%s, finish_reason=%s, chars=%s): %s",
-                    attempt + 1,
+                    attempts,
                     used_model,
                     finish_reason,
                     len(raw),
@@ -199,7 +202,7 @@ class LLMClient:
                 )
 
         raise RuntimeError(
-            "AI failed to return a valid workout JSON object after 2 attempts. "
+            f"AI failed to return a valid workout JSON object after {attempts} attempts. "
             f"Last error: {last_error or 'request time budget exhausted'}"
         ) from last_error
 
@@ -219,29 +222,32 @@ class LLMClient:
             return "".join(parts)
         return ""
 
-    def _create_completion(
+    async def _create_completion(
         self,
         messages: list[dict[str, str]],
-        timeout_seconds: float | None = None,
+        *,
+        model: str,
+        timeout_seconds: float,
     ):
-        timeout = timeout_seconds if timeout_seconds is not None else MAX_ATTEMPT_TIMEOUT
-        deadline = time.monotonic() + timeout
-        request = {
-            "model": self.model,
+        deadline = time.monotonic() + timeout_seconds
+        request: dict[str, Any] = {
+            "model": model,
             "max_tokens": MAX_COMPLETION_TOKENS,
-            "timeout": timeout,
+            "timeout": timeout_seconds,
             "messages": messages,
             "extra_headers": {
                 "HTTP-Referer": os.getenv("AI_HTTP_REFERER", "http://localhost"),
                 "X-Title": os.getenv("AI_APP_TITLE", "FitMaster Adaptation"),
             },
         }
+        if self.is_openrouter and model in OPTIONAL_REASONING_MODELS:
+            request["extra_body"] = {"reasoning": {"enabled": False}}
 
         # JSON mode is a useful preference for OpenRouter's router. If an
         # OpenAI-compatible provider rejects it, retry the same request using
         # only the widely supported chat-completions parameters.
         try:
-            return self.client.chat.completions.create(
+            return await self.client.chat.completions.create(
                 **request,
                 response_format={"type": "json_object"},
             )
@@ -269,38 +275,29 @@ class LLMClient:
                 "Provider does not support JSON mode; retrying with prompt-only JSON instructions"
             )
             request["timeout"] = remaining
-            return self.client.chat.completions.create(**request)
+            return await self.client.chat.completions.create(**request)
 
-    def ping(self, prompt: str = "Скажи 'FitMaster AI готов к работе' одной фразой.") -> dict:
+    async def ping(self, prompt: str = "Скажи 'FitMaster AI готов к работе' одной фразой.") -> dict:
         """Explicit, low-cost test call. /health itself does not spend a model request."""
         start = time.perf_counter()
         try:
-            completion = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "Ты — AI-ассистент FitMaster. Отвечай кратко, по-русски.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-                max_tokens=100,
-                timeout=15.0,
-                extra_headers={
-                    "HTTP-Referer": os.getenv("AI_HTTP_REFERER", "http://localhost"),
-                    "X-Title": os.getenv("AI_APP_TITLE", "FitMaster Adaptation"),
-                },
-            )
+            async with asyncio.timeout(15.0):
+                completion = await self._create_completion(
+                    [{"role": "user", "content": f'{prompt}\nОтветь JSON-объектом с полем "reply".'}],
+                    model=self.models[0],
+                    timeout_seconds=15.0,
+                )
             choice = completion.choices[0] if completion.choices else None
             message = choice.message if choice else None
-            reply = self._message_text(getattr(message, "content", None) if message else None).strip()
-            if not reply:
+            text = self._message_text(getattr(message, "content", None) if message else None)
+            reply = _parse_json(text).get("reply")
+            if not isinstance(reply, str) or not reply.strip():
                 raise RuntimeError("The selected free model returned no text")
 
             return {
                 "status": "ok",
                 "reply": reply,
-                "model": getattr(completion, "model", None) or self.model,
+                "model": getattr(completion, "model", None) or self.models[0],
                 "latency_ms": round((time.perf_counter() - start) * 1000),
                 "tokens_used": getattr(completion.usage, "total_tokens", None),
             }
@@ -309,7 +306,7 @@ class LLMClient:
                 "status": "error",
                 "reply": None,
                 "error": str(exc),
-                "model": self.model,
+                "model": self.models[0],
                 "latency_ms": round((time.perf_counter() - start) * 1000),
             }
 

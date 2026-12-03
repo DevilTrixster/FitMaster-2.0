@@ -1,106 +1,84 @@
-import { IGenerateAdaptiveWorkoutUseCase } from './Contracts.js';
+﻿import { IGenerateAdaptiveWorkoutUseCase } from './Contracts.js';
 
-export type AdaptiveWorkoutJobStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+export type AdaptiveWorkoutJobStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'SKIPPED';
 
 export interface AdaptiveWorkoutJobSnapshot {
-    workoutId: number;
+    workoutId: number | null;
     status: AdaptiveWorkoutJobStatus;
     updatedAt: string;
     patternId?: string;
 }
 
-/**
- * Keeps adaptation work out of the HTTP request that completes a workout.
- * The job state is intentionally in-memory for this diploma project; workout
- * and generated pattern data themselves are still persisted in PostgreSQL.
- */
 export class AdaptiveWorkoutJobTracker {
-    private readonly jobs = new Map<string, AdaptiveWorkoutJobSnapshot>();
+    private readonly jobs = new Map<number, AdaptiveWorkoutJobSnapshot>();
+    private readonly newCompletions = new Set<number>();
 
     constructor(
         private readonly generateAdaptiveWorkoutUseCase: IGenerateAdaptiveWorkoutUseCase
     ) {}
 
-    start(userId: number, workoutId: number): void {
-        this.removeExpiredJobs();
-
-        const key = this.getKey(userId, workoutId);
-        const current = this.jobs.get(key);
-        if (current && current.status !== 'FAILED') {
+    start(userId: number, workoutId?: number): void {
+        const current = this.getStatus(userId);
+        if (current?.status === 'PENDING' || current?.status === 'RUNNING') {
+            if (workoutId !== undefined) {
+                this.newCompletions.add(userId);
+            }
             return;
         }
 
-        this.jobs.set(key, {
-            workoutId,
-            status: 'PENDING',
-            updatedAt: new Date().toISOString()
-        });
-
-        // Let Express send the completed-workout response before starting the
-        // heavier DB/AI work. The task handles its own errors and never rejects
-        // into the HTTP request lifecycle.
+        this.setStatus(userId, workoutId ?? null, 'PENDING');
         setTimeout(() => {
-            void this.run(userId, workoutId, key);
+            void this.run(userId, workoutId ?? null);
         }, 0);
     }
 
-    getStatus(userId: number, workoutId: number): AdaptiveWorkoutJobSnapshot | null {
-        this.removeExpiredJobs();
-        return this.jobs.get(this.getKey(userId, workoutId)) ?? null;
-    }
-
-    private async run(userId: number, workoutId: number, key: string): Promise<void> {
-        this.setStatus(key, workoutId, 'RUNNING');
-
-        try {
-            const pattern = await this.generateAdaptiveWorkoutUseCase.execute(userId, workoutId);
-            this.jobs.set(key, {
-                workoutId,
-                status: 'COMPLETED',
-                updatedAt: new Date().toISOString(),
-                ...(pattern.id ? { patternId: pattern.id } : {})
-            });
-        } catch (error) {
-            this.jobs.set(key, {
-                workoutId,
-                status: 'FAILED',
-                updatedAt: new Date().toISOString()
-            });
-            console.error(
-                `[Adaptation] Failed to generate a workout for user ${userId}, workout ${workoutId}:`,
-                error
-            );
-        }
-    }
-
-    private setStatus(
-        key: string,
-        workoutId: number,
-        status: AdaptiveWorkoutJobStatus
-    ): void {
-        this.jobs.set(key, {
-            workoutId,
-            status,
-            updatedAt: new Date().toISOString()
-        });
-    }
-
-    private getKey(userId: number, workoutId: number): string {
-        return `${userId}:${workoutId}`;
-    }
-
-    private removeExpiredJobs(): void {
+    getStatus(userId: number): AdaptiveWorkoutJobSnapshot | null {
         const expiryMs = 6 * 60 * 60 * 1000;
         const now = Date.now();
-
-        for (const [key, job] of this.jobs) {
+        for (const [id, job] of this.jobs) {
             if (
                 job.status !== 'PENDING' &&
                 job.status !== 'RUNNING' &&
                 now - new Date(job.updatedAt).getTime() > expiryMs
             ) {
-                this.jobs.delete(key);
+                this.jobs.delete(id);
             }
         }
+
+        return this.jobs.get(userId) ?? null;
+    }
+
+    private async run(userId: number, workoutId: number | null): Promise<void> {
+        this.setStatus(userId, workoutId, 'RUNNING');
+
+        try {
+            let patternId: string | undefined;
+            do {
+                this.newCompletions.delete(userId);
+                const pattern = await this.generateAdaptiveWorkoutUseCase.execute(userId);
+                patternId = pattern?.id ?? patternId;
+            } while (this.newCompletions.has(userId));
+
+            this.setStatus(userId, workoutId, patternId ? 'COMPLETED' : 'SKIPPED', patternId);
+        } catch (error) {
+            this.setStatus(userId, workoutId, 'FAILED');
+            console.error(`[Adaptation] Failed to generate a workout for user ${userId}:`, error);
+        } finally {
+            this.newCompletions.delete(userId);
+        }
+    }
+
+    private setStatus(
+        userId: number,
+        workoutId: number | null,
+        status: AdaptiveWorkoutJobStatus,
+        patternId?: string
+    ): void {
+        this.jobs.set(userId, {
+            workoutId,
+            status,
+            updatedAt: new Date().toISOString(),
+            ...(patternId ? { patternId } : {})
+        });
     }
 }

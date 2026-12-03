@@ -74,5 +74,5 @@ export interface AdaptationWorkoutPayload {
 }
 
 export interface IGenerateAdaptiveWorkoutUseCase {
-    execute(userId: number, workoutId: number): Promise<UserWorkoutPattern>;
+    execute(userId: number): Promise<UserWorkoutPattern | null>;
 }

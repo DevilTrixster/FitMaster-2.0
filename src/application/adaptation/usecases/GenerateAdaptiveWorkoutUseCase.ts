@@ -1,4 +1,4 @@
-import { IExerciseMuscleGroupRepository } from '../../../domain/repositories/IExerciseMuscleGroupRepository.js';
+﻿import { IExerciseMuscleGroupRepository } from '../../../domain/repositories/IExerciseMuscleGroupRepository.js';
 import { UserWorkout } from '../../../domain/entities/workouts/UserWorkout.js';
 import { UserWorkoutExercise } from '../../../domain/entities/workouts/UserWorkoutExercise.js';
 import { UserWorkoutPattern } from '../../../domain/entities/workouts/UserWorkoutPattern.js';
@@ -8,9 +8,13 @@ import {
     WorkoutPatternGeneration,
     WorkoutPatternType
 } from '../../../shared/enum.js';
-import { IDatabase } from '../../contracts_db/DatabaseContracts.js';
-import { ICreateUserWorkoutUseCase, ICreateWorkoutPatternUseCase } from '../../workouts/Contracts.js';
-import { CreateUserWorkoutRequest, CreateWorkoutPatternRequest } from '../../workouts/DTO.js';
+import { IDatabase, IRepositoryProvider } from '../../contracts_db/DatabaseContracts.js';
+import { createPlannedWorkout } from '../../workouts/usecases/CreateUserWorkoutUseCase.js';
+import { CreateWorkoutPatternUseCase } from '../../workouts/usecases/CreateWorkoutPatternUseCase.js';
+import {
+    defaultPatternIds,
+    nextWorkoutDate
+} from '../../workouts/usecases/EnsureDefaultUserWorkoutsUseCase.js';
 import {
     AdaptationGenerateClientRequest,
     AdaptationProfilePayload,
@@ -25,102 +29,86 @@ export class GenerateAdaptiveWorkoutUseCase implements IGenerateAdaptiveWorkoutU
     constructor(
         private readonly database: IDatabase,
         private readonly adaptationClient: IAdaptationClient,
-        private readonly createWorkoutPatternUseCase: ICreateWorkoutPatternUseCase,
-        private readonly createUserWorkoutUseCase: ICreateUserWorkoutUseCase
+        private readonly createWorkoutPatternUseCase: CreateWorkoutPatternUseCase
     ) {}
 
-    async execute(userId: number, workoutId: number): Promise<UserWorkoutPattern> {
-        const payload = await this.buildRequest(userId, workoutId);
-        const response = await this.adaptationClient.generate(payload);
+    async execute(userId: number): Promise<UserWorkoutPattern | null> {
+        let lastPattern: UserWorkoutPattern | null = null;
 
-        if (response.userId !== userId) {
-            throw new Error('AI service returned an unexpected userId');
+        while (true) {
+            const source = await this.database.transaction((repositories) =>
+                this.findNextSource(repositories, userId)
+            );
+            if (!source) return lastPattern;
+
+            const payload = await this.buildRequest(userId, source.id!);
+            const response = await this.adaptationClient.generate(payload);
+            if (response.userId !== userId) {
+                throw new Error('AI service returned an unexpected userId');
+            }
+
+            const pattern = await this.database.transaction(async (repositories) => {
+                const user = await repositories.getUserRepository().findById(userId, true);
+                if (!user) return null;
+
+                const currentSource = await this.findNextSource(repositories, userId);
+                if (currentSource?.id !== source.id) return null;
+
+                const pattern = await this.createWorkoutPatternUseCase.execute(
+                    {
+                        parentPatternId: payload.workout.patternId,
+                        name: response.generatedWorkout.name,
+                        type: WorkoutPatternType.Adaptive,
+                        generationSource: WorkoutPatternGeneration.Adaptation,
+                        patternData: response.generatedWorkout.workoutPlan
+                    },
+                    repositories
+                );
+
+                const lastWorkout = await repositories
+                    .getUserWorkoutRepository()
+                    .findLatestByUserId(userId);
+                await createPlannedWorkout(repositories, userId, {
+                    patternId: pattern.id!,
+                    scheduledAt: nextWorkoutDate(user, new Date(), lastWorkout?.scheduledAt)
+                });
+                return pattern;
+            });
+
+            if (pattern) {
+                lastPattern = pattern;
+            }
         }
-
-        const scheduledAt = await this.findNextAdaptiveWorkoutDate(
-            userId,
-            payload.profile.preferredDays,
-            payload.profile.preferredWorkoutTime
-        );
-
-        const patternRequest: CreateWorkoutPatternRequest = {
-            parentPatternId: payload.workout.patternId,
-            name: response.generatedWorkout.name,
-            type: WorkoutPatternType.Adaptive,
-            generationSource: WorkoutPatternGeneration.Adaptation,
-            patternData: response.generatedWorkout.workoutPlan
-        };
-
-        const pattern = await this.createWorkoutPatternUseCase.execute(patternRequest);
-        if (!pattern.id) {
-            throw new Error('Adaptive workout pattern was saved without an id');
-        }
-
-        const workoutRequest: CreateUserWorkoutRequest = {
-            patternId: pattern.id,
-            scheduledAt
-        };
-        await this.createUserWorkoutUseCase.execute(userId, workoutRequest);
-
-        return pattern;
     }
 
-    private async findNextAdaptiveWorkoutDate(
-        userId: number,
-        preferredDays: number[],
-        preferredWorkoutTime: string
-    ): Promise<Date> {
-        if (preferredDays.length === 0) {
-            throw new Error(`User ${userId} has no preferred workout days`);
+    private async findNextSource(
+        repositories: IRepositoryProvider,
+        userId: number
+    ): Promise<UserWorkout | null> {
+        const workouts = repositories.getUserWorkoutRepository();
+        const patterns = repositories.getUserWorkoutPatternRepository();
+        const cycle = await defaultPatternIds(repositories);
+        const upcoming = await workouts.findUpcomingByUserId(userId);
+        if (upcoming.length >= cycle.length) return null;
+
+        const occupied = new Set<string>();
+        for (const workout of upcoming) {
+            const root = await patterns.findRootId(workout.patternId);
+            if (root) occupied.add(root);
         }
 
-        const [hours, minutes] = preferredWorkoutTime.split(':').map(Number);
-        if (
-            !Number.isInteger(hours) ||
-            !Number.isInteger(minutes) ||
-            hours < 0 || hours > 23 || minutes < 0 || minutes > 59
-        ) {
-            throw new Error(`Invalid preferred workout time: ${preferredWorkoutTime}`);
+        const lastWorkout = await workouts.findLatestByUserId(userId);
+        const lastRoot = lastWorkout ? await patterns.findRootId(lastWorkout.patternId) : null;
+        const lastIndex = lastRoot ? cycle.indexOf(lastRoot) : -1;
+        for (let step = 1; step <= cycle.length; step += 1) {
+            const root = cycle[(lastIndex + step) % cycle.length];
+            if (occupied.has(root)) continue;
+
+            const source = await workouts.findLatestCompletedByPatternFamily(userId, root);
+            if (source) return source;
         }
 
-        const now = new Date();
-        const rangeStart = new Date(now);
-        rangeStart.setHours(0, 0, 0, 0);
-        const rangeEnd = new Date(rangeStart);
-        rangeEnd.setDate(rangeEnd.getDate() + 366);
-
-        const scheduledWorkouts = await this.database.transaction((repositories) =>
-            repositories
-                .getUserWorkoutRepository()
-                .findByUserIdAndDateRange(userId, rangeStart, rangeEnd)
-        );
-
-        // A date already shown in the calendar is reserved even if its workout was cancelled.
-        // This avoids putting two workout cards on the same calendar day.
-        const occupiedDays = new Set(
-            scheduledWorkouts.map((workout) => {
-                const date = new Date(workout.scheduledAt);
-                return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-            })
-        );
-
-        for (let offset = 0; offset <= 366; offset += 1) {
-            const candidate = new Date(rangeStart);
-            candidate.setDate(candidate.getDate() + offset);
-
-            const weekday = candidate.getDay() === 0 ? 7 : candidate.getDay();
-            if (!preferredDays.includes(weekday)) continue;
-
-            candidate.setHours(hours, minutes, 0, 0);
-            if (candidate <= now) continue;
-
-            const dayKey = `${candidate.getFullYear()}-${candidate.getMonth()}-${candidate.getDate()}`;
-            if (occupiedDays.has(dayKey)) continue;
-
-            return candidate;
-        }
-
-        throw new Error(`Could not find a free preferred workout day for user ${userId}`);
+        return null;
     }
 
     private async buildRequest(

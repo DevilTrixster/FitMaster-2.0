@@ -10,7 +10,7 @@ class StubLLM:
     def __init__(self):
         self.seen_context = None
 
-    def generate(self, context):
+    async def generate(self, context):
         self.seen_context = context
         output = GeneratedWorkoutOutput.model_validate({
             "name": "Следующая тренировка",
@@ -29,8 +29,8 @@ class StubLLM:
         return output, "example-free-model"
 
 
-class AdaptationServiceTests(unittest.TestCase):
-    def test_generation_is_stateless_and_returns_pattern_payload(self):
+class AdaptationServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_generation_is_stateless_and_returns_pattern_payload(self):
         profile = {
             "id": 1,
             "nickname": "tester",
@@ -95,7 +95,7 @@ class AdaptationServiceTests(unittest.TestCase):
         })
 
         llm = StubLLM()
-        response = AdaptationService(llm).generate(request)
+        response = await AdaptationService(llm).generate(request)
 
         self.assertEqual(response.user_id, 1)
         self.assertEqual(response.model, "example-free-model")

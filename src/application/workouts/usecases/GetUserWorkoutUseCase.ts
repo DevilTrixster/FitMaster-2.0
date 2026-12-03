@@ -18,6 +18,9 @@ export class GetUserWorkoutUseCase implements IGetUserWorkoutUseCase {
             case 'completedByDateRange':
                 return repository.findCompletedByUserIdAndDateRange(userId, request.from, request.to);
 
+            case 'upcoming':
+                return repository.findUpcomingByUserId(userId);
+
             case 'latest':
                 return repository.findLatestByUserId(userId);
         }

@@ -11,7 +11,11 @@ import {
     userWorkoutFindByIdAndUserId,
     userWorkoutFindByUserIdAndDateRange,
     userWorkoutFindCompletedByUserIdAndDateRange,
+    userWorkoutFindLatestByPatterns,
     userWorkoutFindLatestByUserId,
+    userWorkoutFindLatestCompletedByPatternFamily,
+    userWorkoutFindUpcoming,
+    userWorkoutRemoveRepeatedStarterPlans,
     userWorkoutUpdateStatus,
     userWorkoutReschedule
 } from './query/UserWorkoutQuery.js';
@@ -62,10 +66,12 @@ export class UserWorkoutRepository implements IUserWorkoutRepository {
 
     async findByIdAndUserId(
         id: number,
-        userId: number
+        userId: number,
+        lock = false
     ): Promise<UserWorkout | null> {
+        const query = lock ? `${userWorkoutFindByIdAndUserId} FOR UPDATE` : userWorkoutFindByIdAndUserId;
         const result = await this.executor.query<UserWorkoutRow>(
-            userWorkoutFindByIdAndUserId,
+            query,
             [id, userId]
         );
 
@@ -74,6 +80,27 @@ export class UserWorkoutRepository implements IUserWorkoutRepository {
         }
 
         return this.mapToEntity(result.rows[0]);
+    }
+
+    async findUpcomingByUserId(userId: number): Promise<UserWorkout[]> {
+        const result = await this.executor.query<UserWorkoutRow>(userWorkoutFindUpcoming, [userId]);
+        return result.rows.map((row) => this.mapToEntity(row));
+    }
+
+    async findLatestByPatternIds(userId: number, patternIds: string[]): Promise<UserWorkout[]> {
+        const result = await this.executor.query<UserWorkoutRow>(userWorkoutFindLatestByPatterns, [
+            userId,
+            patternIds
+        ]);
+        return result.rows.map((row) => this.mapToEntity(row));
+    }
+
+    async findLatestCompletedByPatternFamily(userId: number, patternId: string): Promise<UserWorkout | null> {
+        const result = await this.executor.query<UserWorkoutRow>(
+            userWorkoutFindLatestCompletedByPatternFamily,
+            [userId, patternId]
+        );
+        return result.rows[0] ? this.mapToEntity(result.rows[0]) : null;
     }
 
     async findByUserIdAndDateRange(
@@ -167,5 +194,14 @@ export class UserWorkoutRepository implements IUserWorkoutRepository {
         }
 
         return this.mapToEntity(result.rows[0]);
+    }
+
+    async removeRepeatedStarterPlans(userId: number, patternIds: string[]): Promise<void> {
+        await this.executor.query(`
+            SELECT id FROM user_workout
+            WHERE user_id = $1 AND pattern_id = ANY($2::uuid[]) AND status = 'PLANNED'
+            FOR UPDATE
+        `, [userId, patternIds]);
+        await this.executor.query(userWorkoutRemoveRepeatedStarterPlans, [userId, patternIds]);
     }
 }

@@ -2,6 +2,7 @@ import { AdaptiveWorkoutJobTracker } from '../../adaptation/AdaptiveWorkoutJobTr
 import { UserWorkoutStatus } from '../../../shared/enum.js';
 import {
     InvalidWorkoutStatusTransitionError,
+    UserNotFoundError,
     UserWorkoutNotFoundError
 } from '../../../shared/errors/index.js';
 import { IDatabase } from '../../contracts_db/DatabaseContracts.js';
@@ -15,9 +16,13 @@ export class UpdateUserWorkoutStatusUseCase implements IUpdateUserWorkoutStatusU
     ) {}
 
     async execute(userId: number, request: UpdateUserWorkoutStatusRequest) {
-        const updatedWorkout = await this.database.transaction(async (repositories) => {
+        const workout = await this.database.transaction(async (repositories) => {
+            const user = await repositories.getUserRepository().findById(userId, true);
+            if (!user) {
+                throw new UserNotFoundError(userId);
+            }
             const repository = repositories.getUserWorkoutRepository();
-            const workout = await repository.findByIdAndUserId(request.workoutId, userId);
+            const workout = await repository.findByIdAndUserId(request.workoutId, userId, true);
 
             if (!workout) {
                 throw new UserWorkoutNotFoundError(request.workoutId);
@@ -92,12 +97,10 @@ export class UpdateUserWorkoutStatusUseCase implements IUpdateUserWorkoutStatusU
             return updatedWorkout;
         });
 
-        if (request.status === UserWorkoutStatus.Completed) {
-            // Return the completed workout immediately. Adaptation is tracked and
-            // executed independently so a slow model cannot delay the dashboard.
+        if (request.status === UserWorkoutStatus.Completed || request.status === UserWorkoutStatus.Cancelled) {
             this.adaptiveWorkoutJobTracker.start(userId, request.workoutId);
         }
 
-        return updatedWorkout;
+        return workout;
     }
 }

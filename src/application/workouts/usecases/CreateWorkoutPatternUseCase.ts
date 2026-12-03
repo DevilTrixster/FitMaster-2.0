@@ -6,7 +6,7 @@ import {
     InvalidWorkoutPlanError,
     WorkoutPatternNotFoundError
 } from '../../../shared/errors/index.js';
-import { IDatabase } from '../../contracts_db/DatabaseContracts.js';
+import { IDatabase, IRepositoryProvider } from '../../contracts_db/DatabaseContracts.js';
 import { ICreateWorkoutPatternUseCase } from '../Contracts.js';
 import { CreateWorkoutPatternRequest } from '../DTO.js';
 import { workoutPlanSchema } from '../validation/WorkoutPlanSchema.js';
@@ -14,8 +14,8 @@ import { workoutPlanSchema } from '../validation/WorkoutPlanSchema.js';
 export class CreateWorkoutPatternUseCase implements ICreateWorkoutPatternUseCase {
     constructor(private readonly database: IDatabase) {}
 
-    async execute(request: CreateWorkoutPatternRequest) {
-        return this.database.transaction(async (repositories) => {
+    async execute(request: CreateWorkoutPatternRequest, transaction?: IRepositoryProvider) {
+        const create = async (repositories: IRepositoryProvider) => {
             const patternRepository = repositories.getUserWorkoutPatternRepository();
             const exerciseRepository = repositories.getExerciseRepository();
 
@@ -65,6 +65,8 @@ export class CreateWorkoutPatternUseCase implements ICreateWorkoutPatternUseCase
             });
 
             return patternRepository.create(pattern);
-        });
+        };
+
+        return transaction ? create(transaction) : this.database.transaction(create);
     }
 }

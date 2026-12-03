@@ -21,7 +21,7 @@ def create_app() -> FastAPI:
         description=(
             "Stateless adaptation service. PostgreSQL and workout-pattern persistence "
             "are owned by the main TypeScript application. AI calls use OpenRouter's "
-            "dynamic free-model router."
+            "free models."
         ),
     )
 

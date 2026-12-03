@@ -19,11 +19,11 @@ export class AiServiceClient implements IAdaptationClient {
 
     constructor() {
         this.baseUrl = getConfig('AI_SERVICE_URL', 'http://127.0.0.1:8000').replace(/\/$/, '');
-        const configuredTimeout = Number(process.env.AI_SERVICE_TIMEOUT_MS ?? 210000);
-        // Leave time for the Python service's full 180-second generation window.
+        const configuredTimeout = Number(process.env.AI_SERVICE_TIMEOUT_MS ?? 120000);
+        // The Python service allows up to 105 seconds across model attempts.
         this.timeoutMs = Number.isFinite(configuredTimeout)
-            ? Math.max(195000, configuredTimeout)
-            : 210000;
+            ? Math.max(115000, configuredTimeout)
+            : 120000;
     }
 
     async generate(

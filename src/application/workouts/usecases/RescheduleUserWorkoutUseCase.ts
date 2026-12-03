@@ -1,6 +1,7 @@
 import { UserWorkoutStatus } from '../../../shared/enum.js';
 import {
     InvalidWorkoutRescheduleError,
+    UserNotFoundError,
     UserWorkoutNotFoundError
 } from '../../../shared/errors/index.js';
 import { IDatabase } from '../../contracts_db/DatabaseContracts.js';
@@ -11,6 +12,10 @@ export class RescheduleUserWorkoutUseCase implements IRescheduleUserWorkoutUseCa
 
     async execute(userId: number, workoutId: number, scheduledAt: Date) {
         return this.database.transaction(async (repositories) => {
+            const user = await repositories.getUserRepository().findById(userId, true);
+            if (!user) {
+                throw new UserNotFoundError(userId);
+            }
             const repository = repositories.getUserWorkoutRepository();
             const workout = await repository.findByIdAndUserId(workoutId, userId);
 

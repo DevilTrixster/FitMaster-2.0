@@ -17,6 +17,7 @@ export type GetUserWorkoutRequest =
     | { type: 'byId'; workoutId: number }
     | { type: 'byDateRange'; from: Date; to: Date }
     | { type: 'completedByDateRange'; from: Date; to: Date }
+    | { type: 'upcoming' }
     | { type: 'latest' };
 
 export interface UpdateUserWorkoutStatusRequest {
